@@ -149,6 +149,7 @@ export class Analytics {
       !view.roundId ||
       view.disconnected ||
       view.closed ||
+      view.players[view.me]?.eliminated ||
       view.pausedBy !== null
     )
       return;

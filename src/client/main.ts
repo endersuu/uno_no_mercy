@@ -8,6 +8,7 @@ import {
   type View,
   type Reply,
   type Action,
+  type RoomAction,
 } from "../shared/types";
 import { rules, cardGuide } from "./rules";
 import { gameAudio } from "./audio";
@@ -50,6 +51,12 @@ let state: View | null = null,
   joining = false,
   uno = false;
 let pending: Card | null = null;
+let colorRevision: number | null = null;
+let targetChoice: {
+  action: Extract<Action, { type: "play" | "catch" }>;
+  revision: number;
+  targets: number[];
+} | null = null;
 let presenting = false;
 let queue: { view: View; opening: boolean }[] = [];
 let roundOpening = false;
@@ -113,7 +120,7 @@ function syncControls() {
   if (busy || presenting || recovery) {
     app
       .querySelectorAll<HTMLButtonElement>(
-        ".hand button, .hand-actions button, .hand-navigation button, .play-controls button, #rematch, #entry button",
+        ".hand button, .hand-actions button, .hand-navigation button, .play-controls button, #rematch, #ready, #start-game, #entry button",
       )
       .forEach((el) => (el.disabled = true));
   }
@@ -156,6 +163,7 @@ function applyImmediately(
   queue = [];
   presenting = false;
   freshCards.clear();
+  closeChoices();
   state = v;
   latest = v;
   if (v) feedback = v.phase === "waiting" ? null : describeEvent(v);
@@ -233,6 +241,11 @@ async function presentQueue() {
 }
 function receive(v: View) {
   latest = v;
+  if (
+    (targetChoice && targetChoice.revision !== v.revision) ||
+    (colorRevision !== null && colorRevision !== v.revision)
+  )
+    closeChoices();
   const freshOpening =
     v.phase === "playing" &&
     !v.event &&
@@ -243,7 +256,7 @@ function receive(v: View) {
     (!state || state.roundId !== v.roundId || state.phase === "waiting");
   restoringSeat = false;
   if (v.phase !== "playing" || v.pausedBy !== null || v.disconnected)
-    dialog("colors").close();
+    closeChoices();
   if (
     ((resync || !state || v.room !== state.room) && !freshOpening) ||
     v.phase === "waiting" ||
@@ -319,7 +332,7 @@ async function command(data: object, recovering = false): Promise<Reply> {
     render();
   }
 }
-async function action(a: Action | { type: "pause" | "resume" | "rematch" }) {
+async function action(a: RoomAction) {
   if (
     !state ||
     busy ||
@@ -327,7 +340,7 @@ async function action(a: Action | { type: "pause" | "resume" | "rematch" }) {
     (presenting && !["pause", "resume"].includes(a.type))
   )
     return false;
-  if (!["pause", "resume", "rematch"].includes(a.type))
+  if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
     pendingAction = a as Action;
   const r = await command({
     type: "action",
@@ -430,7 +443,7 @@ function turnInfo(v: View) {
     return {
       mode: "finished",
       title: "本局已结束",
-      hint: "看看本局结果，双方准备后可以再来一局。",
+      hint: "所有玩家准备后，由房主开始下一局。",
       icon: "✓",
     };
   if (!online || v.disconnected || v.pausedBy !== null)
@@ -451,11 +464,18 @@ function turnInfo(v: View) {
       hint: "请稍候，结算完成后会亮起可用操作。",
       icon: "⋯",
     };
+  if (v.players[v.me].eliminated)
+    return {
+      mode: "spectating",
+      title: "你已淘汰 · 正在观战",
+      hint: `轮到 ${v.players[v.turn]?.name ?? "其他玩家"}。本局结束后可以准备下一局。`,
+      icon: "◉",
+    };
   if (v.turn !== v.me)
     return {
       mode: "opponent",
-      title: "对方回合 · 请等待",
-      hint: `${v.players[1 - v.me].name}正在出牌，你的出牌操作暂不可用。`,
+      title: `${v.players[v.turn]?.name ?? "其他玩家"}的回合 · 请等待`,
+      hint: "想好下一张，轮到你时可用操作会亮起。",
       icon: "◷",
     };
   return {
@@ -479,6 +499,7 @@ function updateTurnUI() {
   const banner = app.querySelector(".turn-banner");
   if (banner) {
     banner.querySelector("b")!.textContent = info.title;
+    banner.querySelector("b")!.title = info.title;
     banner.querySelector("p")!.textContent = info.hint;
     banner.querySelector(".turn-icon")!.textContent = info.icon;
   }
@@ -488,12 +509,14 @@ function updateTurnUI() {
       info.mode === "mine"
         ? "轮到你"
         : info.mode === "opponent"
-          ? "对方回合"
-          : info.mode === "paused"
-            ? "已暂停"
-            : info.mode === "finished"
-              ? "本局结束"
-              : "正在结算";
+          ? "等待回合"
+          : info.mode === "spectating"
+            ? "已淘汰 · 观战"
+            : info.mode === "paused"
+              ? "已暂停"
+              : info.mode === "finished"
+                ? "本局结束"
+                : "正在结算";
 }
 function soundLabel() {
   return !gameAudio.enabled
@@ -520,10 +543,49 @@ function header() {
 }
 function home() {
   const room = roomFromUrl();
-  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> TWO PLAYERS. ZERO MERCY.</span><h1>朋友局。<br><span>不留情。</span></h1><p class="intro-copy">一条链接，一位朋友。<br>把好运留在手里，把 +10 送给对方。</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>2 人实时对战</span><span>无需登录</span><span>168 张 · No Mercy</span></div></section><section class="entry-panel"><span class="eyebrow">${room ? "YOU’RE INVITED" : "THE TABLE IS YOURS"}</span><h2>${room ? "有位朋友，在等你。" : "开一桌，叫上朋友。"}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${recovery ? "正在恢复原来的席位…等待旧连接断开，会自动重试。若同一房间还有其他页面，请先关闭。" : room ? "输入昵称，加入这场不留情的对决。" : "创建专属房间，把邀请链接发给 TA。"}</p><form id="entry"><label for="name">你的昵称 <span>可选</span></label><input id="name" name="name" maxlength="16" placeholder="今天怎么称呼你？" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${recovery ? "正在恢复席位…" : busy ? "正在进入…" : room ? "加入房间 →" : "创建房间 →"}</button></form><p class="small-note">为统计参与人数与来源，本地保存随机浏览器标识，并记录设备类型、语言、时区、网络地址及访问来源。</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>只有你们两个人</b><p>私密房间，分享链接即可入座</p></div></div><div class="entry-detail"><span>02</span><div><b>再来一局？双方说了算</b><p>不记分，不排名，只管享受对局</p></div></div>${room ? '<button class="text-button" id="new-room">创建自己的房间 ↗</button>' : '<p class="small-note">准备好接下那张 +10 了吗？</p>'}</section></main><section class="quick-rules"><div><span>01 / STACK IT</span><h3>罚抽，可以加倍。</h3><p>+2 → +4 → +6，谁接不住谁抽。</p></div><div><span>02 / SWITCH IT</span><h3>一张 7，局势反转。</h3><p>交换全部手牌，好牌也留不住。</p></div><div><span>03 / NO MERCY</span><h3>25 张，就此出局。</h3><p>别让手里的牌变成一座山。</p></div></section>`;
+  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> 2–6 PLAYERS. ZERO MERCY.</span><h1>朋友局。<br><span>不留情。</span></h1><p class="intro-copy">一条链接，叫上朋友。<br>把好运留在手里，把 +10 送给对方。</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>2–6 人实时对战</span><span>无需登录</span><span>168 张 · No Mercy</span></div></section><section class="entry-panel"><span class="eyebrow">${room ? "YOU’RE INVITED" : "THE TABLE IS YOURS"}</span><h2>${room ? "有位朋友，在等你。" : "开一桌，叫上朋友。"}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${recovery ? "正在恢复原来的席位…等待旧连接断开，会自动重试。若同一房间还有其他页面，请先关闭。" : room ? "输入昵称，加入这场不留情的对决。" : "创建专属房间，把邀请链接发给 TA。"}</p><form id="entry"><label for="name">你的昵称 <span>可选</span></label><input id="name" name="name" maxlength="16" placeholder="今天怎么称呼你？" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${recovery ? "正在恢复席位…" : busy ? "正在进入…" : room ? "加入房间 →" : "创建房间 →"}</button></form><p class="small-note">为统计参与人数与来源，本地保存随机浏览器标识，并记录设备类型、语言、时区、网络地址及访问来源。</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>一桌最多 6 位朋友</b><p>私密房间，分享链接即可入座</p></div></div><div class="entry-detail"><span>02</span><div><b>准备好了，由房主开局</b><p>不记分，不排名，只管享受对局</p></div></div>${room ? '<button class="text-button" id="new-room">创建自己的房间 ↗</button>' : '<p class="small-note">准备好接下那张 +10 了吗？</p>'}</section></main><section class="quick-rules"><div><span>01 / STACK IT</span><h3>罚抽，可以加倍。</h3><p>+2 → +4 → +6，谁接不住谁抽。</p></div><div><span>02 / SWITCH IT</span><h3>一张 7，局势反转。</h3><p>交换全部手牌，好牌也留不住。</p></div><div><span>03 / NO MERCY</span><h3>25 张，就此出局。</h3><p>别让手里的牌变成一座山。</p></div></section>`;
+}
+function occupiedPlayers(v: View) {
+  return v.players
+    .map((player, seat) => ({ ...player, seat }))
+    .filter((player) => player.occupied ?? player.name !== "等待玩家");
+}
+function readyControls(v: View, finished = false) {
+  const players = occupiedPlayers(v);
+  const me = v.players[v.me];
+  const ready = me.ready ?? me.rematch;
+  const host = v.host ?? 0;
+  const readyCount = players.filter((p) => p.ready ?? p.rematch).length;
+  const canStart =
+    v.canStart ??
+    (players.length >= 2 &&
+      players.every((p) => p.connected && (p.ready ?? p.rematch)));
+  const unavailable = busy || !online || presenting || !!recovery;
+  return `<div class="lobby-actions">
+    <div class="button-row"><button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${ready ? "取消准备" : finished ? "准备下一局" : "准备"}</button>
+    ${v.me === host ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${finished ? "开始下一局 →" : "开始游戏 →"}</button>` : ""}</div>
+    <p class="lobby-status" role="status">已准备 ${readyCount} / ${players.length} 人 · ${players.length < 2 ? "至少 2 人才能开局" : !players.every((p) => p.connected) ? "等待离线玩家重连" : readyCount < players.length ? "等待所有玩家准备" : v.me === host ? "大家准备好了，点击开始" : `等待房主 ${esc(v.players[host]?.name ?? "")} 开始`}</p>
+  </div>`;
 }
 function waiting(v: View) {
-  return `<main class="waiting"><span class="eyebrow">ROOM / ${esc(v.room)}</span><h1>座位留好了。<br><span>就差你的朋友。</span></h1><p class="muted">${v.disconnected ? "对方暂时离线，保留席位等待重连。" : "对方打开链接加入后，游戏自动开始。"}</p>${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}<div class="waiting-seats"><div><span class="avatar">${esc(v.players[v.me].name[0])}</span><b>${esc(v.players[v.me].name)} <small>你</small></b><span class="ready-tag">已入座</span></div><span class="versus">VS</span><div><span class="avatar empty">＋</span><b>虚位以待</b><span class="muted">等一位够胆的朋友</span></div></div><div class="invite"><input aria-label="邀请链接" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">复制邀请链接 ↗</button></div><p class="small-note">断线席位保留 5 分钟 · 空房间自动销毁</p></main>`;
+  const players = occupiedPlayers(v);
+  const capacity = v.capacity ?? 6;
+  return `<main class="waiting"><span class="eyebrow">ROOM / ${esc(v.room)}</span><h1>朋友到齐。<br><span>准备就开局。</span></h1>
+    <p class="muted">2–6 人朋友局 · 当前 ${players.length} / ${capacity} 人。所有人准备后，由房主开始。</p>
+    ${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}
+    <div class="waiting-seats" aria-label="房间座位">${Array.from(
+      { length: capacity },
+      (_, seat) => {
+        const p = v.players[seat];
+        const occupied = p && (p.occupied ?? p.name !== "等待玩家");
+        if (!occupied)
+          return `<div class="waiting-seat empty-seat"><span class="avatar empty">＋</span><b>空座位</b><span class="muted">邀请朋友入座</span></div>`;
+        const ready = p.ready ?? p.rematch;
+        return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(p.name[0] ?? "?")}</span><b title="${esc(p.name)}">${esc(p.name)}${seat === v.me ? " <small>你</small>" : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? "房主 · " : ""}${p.connected ? "在线" : "离线"}</span><span class="ready-tag">${ready ? "✓ 已准备" : "未准备"}</span></div>`;
+      },
+    ).join("")}</div>
+    ${readyControls(v)}
+    <div class="invite"><input aria-label="邀请链接" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">复制邀请链接 ↗</button></div><p class="small-note">断线席位保留 5 分钟 · 空房间自动销毁</p></main>`;
 }
 function debugControls(v: View) {
   const rounds = v.debugRounds ?? [];
@@ -540,16 +602,45 @@ function debugControls(v: View) {
     )
     .join(
       "",
-    )}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || debugRequest?.room === v.room ? "disabled" : ""}>${debugRequest?.room === v.room ? "正在导出…" : "导出对局记录（JSON）"}</button></div><p id="debug-export-note">点击导出双方手牌、牌堆和完整操作记录。请在离开房间前保存；服务器重启后记录会清除。</p></section>`;
+    )}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || debugRequest?.room === v.room ? "disabled" : ""}>${debugRequest?.room === v.room ? "正在导出…" : "导出对局记录（JSON）"}</button></div><p id="debug-export-note">点击导出全员手牌、牌堆和完整操作记录。请在离开房间前保存；服务器重启后记录会清除。</p></section>`;
+}
+function opponentSeats(v: View) {
+  const ended = v.phase === "finished";
+  const others = v.players
+    .map((p, seat) => ({ ...p, seat }))
+    .filter(
+      (p) =>
+        p.seat !== v.me &&
+        ((p.occupied ?? p.name !== "等待玩家") || p.eliminated),
+    );
+  return `<div class="opponents" data-count="${others.length}" aria-label="其他玩家">${others
+    .map((p) => {
+      const current = !ended && !p.eliminated && v.turn === p.seat;
+      const status = p.eliminated
+        ? "已淘汰"
+        : current
+          ? "正在出牌"
+          : "等待回合";
+      return `<div class="opponent ${current ? "is-current" : ""} ${p.eliminated ? "is-eliminated" : ""}" data-player="${p.seat}" aria-label="${esc(p.name)}，${p.count} 张手牌，${status}">
+      <span class="avatar">${esc(p.name[0] ?? "?")}</span><div class="opponent-info"><b title="${esc(p.name)}">${esc(p.name)}${p.seat === v.host ? '<small class="host-mark"> 房主</small>' : ""}</b><span>${p.connected ? "在线" : "离线"} · ${p.count} 张${p.eliminated ? " · 已淘汰" : ""}</span></div>
+      <div class="back-cards" aria-hidden="true">${Array.from({ length: p.eliminated ? 0 : Math.min(p.count, 7) }, () => "<i>U!</i>").join("")}</div>
+      <span class="turn-pill ${current ? "current" : ""}">${ended ? ((p.ready ?? p.rematch) ? "已准备" : "未准备") : status}</span>
+    </div>`;
+    })
+    .join("")}</div>`;
 }
 function table(v: View) {
   const me = v.players[v.me],
-    other = v.players[1 - v.me],
-    myTurn = v.turn === v.me,
+    myTurn = v.turn === v.me && !me.eliminated,
     paused = v.pausedBy !== null || v.disconnected || !online,
     ended = v.phase === "finished",
-    canAct = !paused && !ended && !busy && !presenting && !recovery,
+    canAct =
+      !paused && !ended && !me.eliminated && !busy && !presenting && !recovery,
     showChallenge = myTurn && v.challenge && !ended;
+  const players = occupiedPlayers(v);
+  const playerCount = v.players.filter(
+    (p) => (p.occupied ?? p.name !== "等待玩家") || p.eliminated,
+  ).length;
   const latestActivity = v.activity?.at(-1);
   const latestDescription = latestActivity
     ? describeActivity(latestActivity, v)
@@ -561,7 +652,26 @@ function table(v: View) {
   const activitySummary = latestDescription
     ? `${latestDescription.title}${latestCardName ? ` ${latestCardName}` : ""} · ${latestDescription.detail}`
     : (v.log.at(-1) ?? "");
-  return `<main class="game" data-opening="${roundOpening}" data-turn="${turnInfo(v).mode}"><div class="game-heading"><div><span class="eyebrow">THE FRIENDLY SHOWDOWN</span><h2>这一局，不留情。</h2></div><button class="ghost" id="pause" ${ended ? "disabled" : ""}>Ⅱ 暂停 / 看规则</button></div><section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section><section class="table"><div class="opponent"><span class="avatar">${esc(other.name[0] ?? "?")}</span><div><b>${esc(other.name)}</b><span>${other.connected ? "在线" : "离线"} · ${other.count} 张手牌</span></div><div class="back-cards" aria-hidden="true">${Array.from({ length: Math.min(other.count, 7) }, () => "<i>U!</i>").join("")}</div><span class="turn-pill ${!myTurn && !ended ? "current" : ""}">${!myTurn && !ended ? "TA 的回合" : "对手"}</span></div><div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">CURRENT COLOR</span><b class="color-indicator ${v.color}">${v.color ? colorNames[v.color] : ""}</b><span>${v.penalty ? `累计罚抽 <strong>+${v.penalty}</strong>` : "匹配颜色、数字或图案"}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>刚刚发生</span><b>${esc(feedback?.title ?? "手牌已发好")}</b><p>${esc(feedback?.detail ?? "每人 7 张，准备开始。")}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${ended ? "本局结束" : paused ? "Ⅱ 对局已暂停" : presenting ? "正在展示本次操作…" : myTurn ? "轮到你了，出一张好牌。" : "等待对手出牌…"}</div></section><div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${!online ? "网络已断开，正在尝试重连" : v.disconnected ? "对手断线，对局已暂停" : "规则时间，慢慢看。"}</b><p>${v.disconnected ? `<span id="countdown"></span> · 原标签页可重连` : v.pausedBy === v.me ? "你发起了暂停，准备好后继续。" : "对手正在查看规则，请等待对方继续。"}</p></div>${v.pausedBy === v.me ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>继续游戏 →</button>` : ""}</section>` : ""}${ended ? `<section class="result"><div><span class="eyebrow">THAT’S A WRAP</span><h2>${v.winner === v.me ? "这局，你赢了！" : "这局，让 TA 赢了。"}</h2><p>${esc(v.reason)}</p></div><div>${v.closed ? '<button class="primary" id="back-home">回到首页 →</button>' : `<button class="primary" id="rematch" ${me.rematch || busy || !online ? "disabled" : ""}>${me.rematch ? "已准备，等待对手…" : "再来一局 ↗"}</button><p class="small-note">${other.rematch ? "对方已准备好" : "双方同意后重新发牌"}</p>`}</div></section>` : ""}</div><section class="hand-section"><div class="hand-heading"><div><h3>你的手牌 <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${!canAct ? "" : myTurn ? (v.roulette ? "选择轮盘颜色，然后抽到该颜色为止。" : v.penalty ? `叠加 +${v.lastPenalty} 或更大的罚抽牌，或接受罚抽。` : "亮起的牌可以打出。") : "想好下一张，轮到你就出。"}</p></div><div class="hand-actions">${canAct && v.canCatch ? '<button class="danger" id="catch">抓漏喊 UNO</button>' : ""}<button class="uno-button" id="uno" ${!canAct || me.count !== 1 ? "disabled" : ""}>UNO!</button></div><nav class="hand-navigation" aria-label="手牌翻页"><button class="ghost compact" id="hand-prev" aria-label="上一组手牌">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="下一组手牌">›</button><button class="ghost compact" id="hand-playable" hidden>查看可出牌</button></nav></div><div class="hand" role="group" aria-label="你的手牌"></div><div class="play-controls"><label class="check-label"><input id="auto-uno" type="checkbox" ${uno ? "checked" : ""}> 出牌时喊 UNO</label><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">质疑</strong><span class="penalty-outcome">成功：对方抽 ${v.penalty} 张</span><span class="penalty-outcome">失败：你抽 ${v.penalty + 2} 张</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>选择轮盘颜色 →</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">接受</strong><span class="penalty-outcome">你抽 ${v.penalty} 张</span>` : "抽到可出的牌 ↓"}</button>`}</div></div></section><details class="activity"><summary>本局动态 <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
+  const winnerName =
+    v.winner === null ? "" : (v.players[v.winner]?.name ?? "玩家");
+  return `<main class="game ${playerCount > 2 ? "multiplayer" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turnInfo(v).mode}">
+    <div class="game-heading"><div><span class="eyebrow">THE FRIENDLY SHOWDOWN</span><h2>这一局，不留情。</h2></div><button class="ghost" id="pause">${ended || me.eliminated ? "查看规则" : "Ⅱ 暂停 / 看规则"}</button></div>
+    <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section>
+    <section class="table">${opponentSeats(v)}
+      <div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">CURRENT COLOR</span><b class="color-indicator ${v.color}">${v.color ? colorNames[v.color] : ""}</b><span class="play-direction" aria-label="出牌方向">${v.direction === -1 ? "↶ 逆时针" : "↷ 顺时针"}</span><span>${v.penalty ? `累计罚抽 <strong>+${v.penalty}</strong>` : "匹配颜色、数字或图案"}</span></div></div>
+      <div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>刚刚发生</span><b>${esc(feedback?.title ?? "手牌已发好")}</b><p>${esc(feedback?.detail ?? "每人 7 张，准备开始。")}</p></div>
+      <div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${ended ? "本局结束" : paused ? "Ⅱ 对局已暂停" : presenting ? "正在展示本次操作…" : me.eliminated ? "你已淘汰，正在观战。" : myTurn ? "轮到你了，出一张好牌。" : `等待 ${esc(v.players[v.turn]?.name ?? "其他玩家")} 出牌…`}</div>
+    </section>
+    <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${!online ? "网络已断开，正在尝试重连" : v.disconnected ? "有玩家断线，对局已暂停" : "规则时间，慢慢看。"}</b><p>${v.disconnected ? '<span id="countdown"></span> · 原标签页可重连' : v.pausedBy === v.me ? "你发起了暂停，准备好后继续。" : `${esc(v.players[v.pausedBy ?? -1]?.name ?? "其他玩家")}正在查看规则，请等待继续。`}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>继续游戏 →</button>` : ""}</section>` : ""}
+      ${ended ? `<section class="result"><div><span class="eyebrow">THAT’S A WRAP</span><h2>${v.winner === v.me ? "这局，你赢了！" : v.winner === null ? "本局结束" : `${esc(winnerName)} 赢了！`}</h2><p>${esc(v.reason)}</p></div><div class="result-next">${v.closed ? '<button class="primary" id="back-home">回到首页 →</button>' : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="下一局准备状态">${players.map((p) => `<li><span>${esc(p.name)}${p.seat === (v.host ?? 0) ? " · 房主" : ""}</span><span>${!p.connected ? "离线" : (p.ready ?? p.rematch) ? "✓ 已准备" : "未准备"}</span></li>`).join("")}</ul>`}</div></section>` : ""}
+    </div>
+    <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${me.eliminated ? "观战中" : "你的手牌"} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${!canAct ? "" : myTurn ? (v.roulette ? "选择轮盘颜色，然后抽到该颜色为止。" : v.penalty ? `叠加 +${v.lastPenalty} 或更大的罚抽牌，或接受罚抽。` : "亮起的牌可以打出。") : "想好下一张，轮到你就出。"}</p></div>
+      <div class="hand-actions">${canAct && v.canCatch ? '<button class="danger" id="catch">抓漏喊 UNO</button>' : ""}<button class="uno-button" id="uno" ${!canAct || me.count !== 1 ? "disabled" : ""}>UNO!</button></div><nav class="hand-navigation" aria-label="手牌翻页"><button class="ghost compact" id="hand-prev" aria-label="上一组手牌">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="下一组手牌">›</button><button class="ghost compact" id="hand-playable" hidden>查看可出牌</button></nav></div>
+      <div class="hand" role="group" aria-label="你的手牌"></div>
+      <div class="play-controls"><label class="check-label"><input id="auto-uno" type="checkbox" ${uno ? "checked" : ""} ${me.eliminated || ended ? "disabled" : ""}> 出牌时喊 UNO</label><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">质疑</strong><span class="penalty-outcome">成功：出牌者抽 ${v.penalty} 张</span><span class="penalty-outcome">失败：你抽 ${v.penalty + 2} 张</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>选择轮盘颜色 →</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">接受</strong><span class="penalty-outcome">你抽 ${v.penalty} 张</span>` : "抽到可出的牌 ↓"}</button>`}</div></div>
+    </section>
+    <details class="activity"><summary>本局动态 <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details>
+  </main>`;
 }
 function on(id: string, event: string, fn: (e: Event) => void) {
   document.getElementById(id)?.addEventListener(event, fn);
@@ -594,7 +704,7 @@ function render(force = false) {
         ? waiting(state)
         : table(state)
       : home()) +
-    "<footer><span>UNO / NO MERCY</span><span>一场朋友间的较量。<small>非官方同人游戏 · 无需账号</small></span><span>MADE FOR TWO ↗</span></footer>";
+    "<footer><span>UNO / NO MERCY</span><span>一场朋友间的较量。<small>非官方同人游戏 · 无需账号</small></span><span>MADE FOR FRIENDS ↗</span></footer>";
   if (draft !== undefined) {
     const el = document.querySelector<HTMLInputElement>("#name");
     if (el) {
@@ -621,7 +731,18 @@ function render(force = false) {
   on("pause", "click", () => openRules());
   on("leave-room", "click", () => dialog("leave").showModal());
   on("resume", "click", () => action({ type: "resume" }));
-  on("rematch", "click", () => action({ type: "rematch" }));
+  const toggleReady = () => {
+    if (state)
+      void action({
+        type: "ready",
+        ready: !(
+          state.players[state.me].ready ?? state.players[state.me].rematch
+        ),
+      });
+  };
+  on("ready", "click", toggleReady);
+  on("rematch", "click", toggleReady);
+  on("start-game", "click", () => action({ type: "start" }));
   on("draw", "click", () => action({ type: "draw" }));
   on("challenge", "click", () => action({ type: "challenge" }));
   on("debug-round", "change", (e) => {
@@ -633,7 +754,13 @@ function render(force = false) {
   });
   on("export-debug", "click", () => void exportDebug());
   on("uno", "click", () => action({ type: "uno" }));
-  on("catch", "click", () => action({ type: "catch" }));
+  on("catch", "click", () => {
+    if (!state) return;
+    chooseTargets(
+      { type: "catch" },
+      state.catchTargets ?? (state.canCatch ? [1 - state.me] : []),
+    );
+  });
   on("auto-uno", "change", (e) => {
     uno = (e.target as HTMLInputElement).checked;
   });
@@ -727,6 +854,7 @@ function renderHand() {
     !v.disconnected &&
     v.pausedBy === null &&
     v.phase === "playing" &&
+    !v.players[v.me].eliminated &&
     !busy &&
     !presenting &&
     !recovery;
@@ -763,6 +891,15 @@ function renderHand() {
     el.addEventListener("click", async () => {
       const c = state?.hand.find((c) => c.id === el.dataset.card);
       if (!c) return;
+      if (c.kind === "number" && c.value === 7 && state!.hand.length > 1) {
+        chooseTargets(
+          { type: "play", cardId: c.id, uno },
+          occupiedPlayers(state!)
+            .filter((p) => p.seat !== state!.me && !p.eliminated)
+            .map((p) => p.seat),
+        );
+        return;
+      }
       if (!c.color && c.kind !== "roulette") {
         chooseColor(c);
         return;
@@ -838,17 +975,84 @@ async function enter(
   }
 }
 async function openRules() {
-  if (online && state?.phase === "playing" && state.pausedBy === null) {
+  if (
+    online &&
+    state?.phase === "playing" &&
+    !state.players[state.me].eliminated &&
+    state.pausedBy === null
+  ) {
     if (!(await action({ type: "pause" }))) return;
   }
   if (!dialog("rules").open) dialog("rules").showModal();
 }
 function chooseColor(c: Card | null) {
+  if (!state || busy || presenting || state.players[state.me].eliminated)
+    return;
   pending = c;
+  colorRevision = state.revision;
   document.querySelector("#color-title")!.textContent = c
     ? "选择接下来的颜色"
     : "选择颜色轮盘的颜色";
   dialog("colors").showModal();
+}
+function closeChoices() {
+  pending = null;
+  colorRevision = null;
+  targetChoice = null;
+  dialog("colors").close();
+  dialog("targets").close();
+}
+async function submitChosenAction(
+  a: Extract<Action, { type: "play" | "catch" }>,
+) {
+  if (await action(a)) {
+    if (a.type === "play") uno = false;
+    render();
+  }
+}
+function chooseTargets(
+  a: Extract<Action, { type: "play" | "catch" }>,
+  targets: number[],
+) {
+  if (
+    !state ||
+    busy ||
+    presenting ||
+    state.players[state.me].eliminated ||
+    !targets.length
+  )
+    return;
+  if (targets.length === 1) {
+    void submitChosenAction({ ...a, target: targets[0] });
+    return;
+  }
+  targetChoice = { action: a, revision: state.revision, targets };
+  document.querySelector("#target-title")!.textContent =
+    a.type === "play" ? "选择交换手牌的玩家" : "选择漏喊 UNO 的玩家";
+  document.querySelector("#target-options")!.innerHTML = targets
+    .map((target) => {
+      const player = state!.players[target];
+      return `<button class="target-option" data-target="${target}"><span class="avatar">${esc(player.name[0] ?? "?")}</span><span><b>${esc(player.name)}</b><small>${player.count} 张手牌</small></span><span aria-hidden="true">→</span></button>`;
+    })
+    .join("");
+  document
+    .querySelectorAll<HTMLButtonElement>("[data-target]")
+    .forEach((button) => {
+      button.addEventListener("click", () => {
+        const choice = targetChoice;
+        const target = Number(button.dataset.target);
+        if (
+          !choice ||
+          !state ||
+          choice.revision !== state.revision ||
+          !choice.targets.includes(target)
+        )
+          return;
+        closeChoices();
+        void submitChosenAction({ ...choice.action, target });
+      });
+    });
+  dialog("targets").showModal();
 }
 async function leaveRoom() {
   if (busy) return;
@@ -865,6 +1069,12 @@ function countdown() {
   const el = document.querySelector("#countdown");
   if (!el || !state) return;
   const deadlines = state.players
+    .filter(
+      (p) =>
+        (p.occupied ?? p.name !== "等待玩家") &&
+        !p.connected &&
+        (state!.phase !== "playing" || !p.eliminated),
+    )
     .map((p) => p.deadline)
     .filter((d): d is number => d !== null);
   if (!deadlines.length) {
@@ -933,7 +1143,10 @@ on("preview-sound", "click", async () => {
 });
 on("close-rules", "click", () => dialog("rules").close());
 on("rules-done", "click", () => dialog("rules").close());
-on("cancel-color", "click", () => dialog("colors").close());
+on("cancel-color", "click", closeChoices);
+on("cancel-target", "click", closeChoices);
+on("colors", "cancel", closeChoices);
+on("targets", "cancel", closeChoices);
 on("stay", "click", () => dialog("leave").close());
 on("confirm-leave", "click", () => leaveRoom());
 document.querySelector("#color-options")!.innerHTML = COLORS.map(
@@ -941,10 +1154,12 @@ document.querySelector("#color-options")!.innerHTML = COLORS.map(
 ).join("");
 document.querySelectorAll<HTMLButtonElement>("[data-color]").forEach((b) =>
   b.addEventListener("click", async () => {
+    if (!state || colorRevision !== state.revision) return;
     const color = b.dataset.color as (typeof COLORS)[number];
-    dialog("colors").close();
-    if (pending) {
-      if (await action({ type: "play", cardId: pending.id, color, uno })) {
+    const chosenCard = pending;
+    closeChoices();
+    if (chosenCard) {
+      if (await action({ type: "play", cardId: chosenCard.id, color, uno })) {
         uno = false;
         render();
       }

@@ -85,7 +85,16 @@ body.game-screen {
   gap: 10px;
   box-shadow: none !important;
 }
+.game-screen .turn-banner > div {
+  flex: 1;
+  min-width: 0;
+}
 .game-screen .turn-banner b {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 18px;
   line-height: 1.25;
 }
@@ -132,7 +141,7 @@ body.game-screen {
   width: 30px;
   height: 30px;
 }
-.game-screen .game[data-turn="opponent"] .opponent {
+.game-screen .game[data-turn="opponent"] .opponent.is-current {
   outline-offset: 3px;
 }
 .game-screen .back-cards {
@@ -1283,5 +1292,152 @@ body {
   .game-screen .hand .card.uno-card:enabled:focus-visible,
   .game-screen .hand .card.uno-card.pending-card {
     transform: none;
+  }
+}
+
+/* Additional seats stay compact so the private hand keeps its own space. */
+.game-screen .opponents > .opponent {
+  grid-area: auto;
+}
+.game-screen .opponents[data-count="1"] {
+  height: 100%;
+}
+.game-screen .multiplayer .table {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "opponents" "center" "receipt";
+}
+.game-screen .multiplayer .opponents {
+  grid-area: opponents;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.game-screen .multiplayer .opponents[data-count="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.game-screen .multiplayer .opponent {
+  grid-area: auto;
+  align-self: stretch;
+  position: relative;
+  min-height: 45px;
+  padding: 5px 6px;
+  gap: 6px;
+  border: 1px solid #ffffff22;
+  border-radius: 9px;
+  background: #ffffff06;
+}
+.game-screen .multiplayer .opponent .avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+}
+.game-screen .multiplayer .opponent b {
+  font-size: 11px;
+}
+.game-screen .multiplayer .opponent > div > span {
+  margin-top: 2px;
+  font-size: 9px;
+  white-space: nowrap;
+}
+.game-screen .multiplayer .back-cards,
+.game-screen .multiplayer .opponent .turn-pill {
+  display: none;
+}
+.game-screen .multiplayer .table-center {
+  grid-area: center;
+}
+.game-screen .multiplayer .action-receipt {
+  grid-area: receipt;
+}
+.game-screen .multiplayer .opponent.is-current {
+  outline: 2px solid #d9ef89;
+  outline-offset: -2px;
+  background: #d6ec8620;
+}
+.game-screen .multiplayer .opponent.is-current::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d9ef89;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+}
+.game-screen .result-next {
+  min-width: 0;
+  width: 100%;
+}
+.game-screen .result .lobby-actions {
+  margin: 0;
+}
+.game-screen .result .lobby-actions .button-row {
+  justify-content: flex-start;
+}
+.game-screen .result .lobby-status {
+  margin-top: 7px;
+  font-size: 11px;
+}
+.game-screen .game[data-turn="spectating"] .hand-turn-tag {
+  background: #e8e3dd;
+  color: #6a6255;
+}
+@media (max-width: 650px) and (orientation: portrait) {
+  .game-screen .opponents[data-count="1"] {
+    grid-area: opponent;
+  }
+}
+@media (max-width: 900px) and (min-height: 501px) {
+  .game-screen .game.multiplayer {
+    grid-template-rows: 58px clamp(220px, 31dvh, 270px) minmax(0, 1fr) 24px;
+  }
+  .game-screen .multiplayer .opponent {
+    min-height: 37px;
+    padding: 3px 5px;
+    gap: 5px;
+  }
+  .game-screen .multiplayer .opponents {
+    gap: 4px;
+  }
+  .game-screen .multiplayer .opponent .avatar {
+    width: 22px;
+    height: 22px;
+    font-size: 10px;
+  }
+  .game-screen .multiplayer .table-center {
+    gap: 18px;
+  }
+  .game-screen .multiplayer .host-mark {
+    font-size: 8px;
+  }
+}
+@media (max-width: 900px) and (max-height: 720px) and (min-height: 501px) {
+  .game-screen .game.multiplayer,
+  .game-screen .game.multiplayer:has(#challenge) {
+    --table-card-width: 44px;
+    grid-template-rows: 48px 202px minmax(0, 1fr) 20px;
+  }
+  .game-screen .multiplayer .action-receipt p {
+    display: none;
+  }
+  .game-screen .multiplayer .table-info {
+    gap: 3px;
+  }
+}
+@media (max-height: 500px) {
+  .game-screen .multiplayer .opponent {
+    min-height: 33px;
+    padding: 3px 4px;
+  }
+  .game-screen .multiplayer .opponents {
+    gap: 3px;
+  }
+  .game-screen .multiplayer .opponent .avatar {
+    width: 20px;
+    height: 20px;
+    font-size: 10px;
+  }
+  .game-screen .multiplayer .action-receipt p {
+    display: none;
   }
 }

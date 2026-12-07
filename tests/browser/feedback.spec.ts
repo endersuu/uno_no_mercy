@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page, type Browser } from "@playwright/test";
 async function pair(browser: Browser) {
   const ca = await browser.newContext(),
@@ -10,6 +11,7 @@ async function pair(browser: Browser) {
   await expect(a).toHaveURL(/room=/);
   await b.goto(a.url());
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   await expect(a.locator(".hand .card")).toHaveCount(7);
   await expect(b.locator(".hand .card")).toHaveCount(7);
   await expect(a.locator("#app")).toHaveAttribute("data-animating", "false");

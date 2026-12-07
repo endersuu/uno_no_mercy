@@ -39,6 +39,9 @@ function setup(
   const guest = rooms.join(host.room, "socket-bob", "Bob");
   const move = (socket: string, action: RoomAction) =>
     rooms.update(socket, views.get(socket)!.revision, action);
+  move("socket-alice", { type: "ready", ready: true });
+  move("socket-bob", { type: "ready", ready: true });
+  move("socket-alice", { type: "start" });
   return {
     root,
     rooms,
@@ -206,19 +209,20 @@ test("reconnect continues the same log and rematch retains old round without mix
     type: "rematch",
   });
   move("socket-bob", { type: "rematch" });
+  move("socket-bob", { type: "start" });
   const current = rooms.debugSnapshot("rejoined-alice");
   const old = rooms.debugSnapshot("socket-bob", first);
   assert.equal(current.round.round, 2);
   assert.notEqual(current.round.roundId, first);
   assert.equal(current.entries.length, 1);
-  assert.equal(old.entries.length, 5);
+  assert.equal(old.entries.length, 6);
   assert.deepEqual(
     old.entries.slice(1).map((entry) => entry.kind),
-    ["disconnect", "reconnect", "action", "action"],
+    ["disconnect", "reconnect", "action", "action", "action"],
   );
   assert.deepEqual(
-    old.entries.slice(-2).map((entry) => entry.action),
-    [{ type: "rematch" }, { type: "rematch" }],
+    old.entries.slice(-3).map((entry) => entry.action),
+    [{ type: "rematch" }, { type: "rematch" }, { type: "start" }],
   );
   assert.ok(old.entries.every((entry) => entry.after.game.roundId === first));
   assert.equal(old.current.game.winner, 0);
@@ -274,10 +278,11 @@ test("recording failures never block play and archived incomplete exports retain
     rooms.rooms.get(host.room)!.game!.winner = 0;
     move("socket-alice", { type: "rematch" });
     move("socket-bob", { type: "rematch" });
+    move("socket-alice", { type: "start" });
     const snapshot = rooms.debugSnapshot("socket-alice", first);
     assert.equal(snapshot.complete, false);
     assert.ok(snapshot.recordingError);
-    assert.equal(snapshot.round.entryCount, 5);
+    assert.equal(snapshot.round.entryCount, 6);
     assert.equal(snapshot.entries.length, 1);
     assert.equal(snapshot.current.game.winner, 0);
     assert.equal(
@@ -378,8 +383,9 @@ test("missing files and damaged headers still export the initial and latest arch
     rooms.rooms.get(host.room)!.game!.winner = 0;
     move("socket-alice", { type: "rematch" });
     move("socket-bob", { type: "rematch" });
+    move("socket-alice", { type: "start" });
     const finished = rooms.debugSnapshot("socket-alice", initial.round.roundId);
-    assert.equal(finished.entries.length, 5);
+    assert.equal(finished.entries.length, 6);
     if (damage === "missing") rmSync(file);
     else {
       const lines = readFileSync(file, "utf8").split("\n");
@@ -393,7 +399,7 @@ test("missing files and damaged headers still export the initial and latest arch
     assert.equal(recovered.complete, false);
     assert.ok(recovered.recordingError);
     assert.equal(recovered.entries.length, 1);
-    assert.equal(recovered.round.entryCount, 5);
+    assert.equal(recovered.round.entryCount, 6);
     assert.deepEqual(recovered.initialDeck, initial.initialDeck);
     assert.deepEqual(recovered.entries[0], initial.entries[0]);
     assert.deepEqual(recovered.current, finished.current);

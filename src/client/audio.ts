@@ -7,6 +7,7 @@ export type Cue =
   | "deal"
   | "flip"
   | "skip"
+  | "reverse"
   | "discard"
   | "turn"
   | "swap"
@@ -113,6 +114,9 @@ export function synthesize(
     tone(760, 0, 0.085, 0.3, "triangle");
     tone(760, 0.13, 0.085, 0.3, "triangle");
     tone(380, 0.28, 0.2, 0.3, "triangle");
+  } else if (cue === "reverse") {
+    tone(420, 0, 0.19, 0.25, "triangle", 840);
+    tone(840, 0.19, 0.24, 0.25, "triangle", 420);
   } else if (cue === "discard") {
     for (let i = 0; i < 4; i++) paper(i * 0.065, 0.09, 0.3);
     tone(220, 0.29, 0.14, 0.32, "triangle", 100);
@@ -120,7 +124,7 @@ export function synthesize(
     tone(659, 0, 0.18, 0.3);
     tone(988, 0.15, 0.3, 0.3);
   } else if (cue === "swap") {
-    // Two crossing sweeps mirror the two hands moving in opposite directions.
+    // Crossing sweeps accompany either a swap or a table-wide hand rotation.
     tone(310, 0, 0.25, 0.24, "triangle", 930);
     tone(930, 0.2, 0.25, 0.24, "triangle", 310);
     paper(0.39, 0.1, 0.25);
@@ -287,6 +291,11 @@ export class GameAudio {
     const event = next.event;
     if (!event?.card || next.phase !== "playing") return;
     if (event.swapped) this.play("swap");
+    else if (
+      event.card.kind === "wild4" ||
+      (event.card.kind === "reverse" && next.turn !== event.actor)
+    )
+      this.play("reverse");
     else if (["skip", "reverse", "skipAll"].includes(event.card.kind))
       this.play("skip");
     else if (event.card.kind === "discardAll" && event.discarded > 1)
@@ -299,10 +308,15 @@ export class GameAudio {
   }
 
   settled(previous: View | null, next: View) {
+    const eliminated = !!next.players?.[next.me]?.eliminated;
+    const wasEliminated = !!previous?.players?.[previous.me]?.eliminated;
     if (next.phase === "finished" && previous?.phase !== "finished") {
-      this.play(next.winner === next.me ? "win" : "lose");
+      if (!wasEliminated || next.winner === next.me)
+        this.play(next.winner === next.me ? "win" : "lose");
       return;
     }
+    if (eliminated && !wasEliminated) this.play("lose");
+    if (eliminated) return;
     if (next.phase !== "playing" || next.pausedBy !== null || next.disconnected)
       return;
     if (

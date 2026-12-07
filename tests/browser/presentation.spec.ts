@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFile } from "node:fs/promises";
@@ -327,6 +328,7 @@ test("both new seats see the opening flip; refreshing the same seat does not rep
     await expect(a).toHaveURL(/\?room=/);
     await b.goto(a.url());
     await b.getByRole("button", { name: "加入房间" }).click();
+    await readyAndStart([a, b]);
     await expect
       .poll(() => a.evaluate(() => (window as any).sawOpening))
       .toBe(true);
@@ -355,4 +357,130 @@ test("both new seats see the opening flip; refreshing the same seat does not rep
     await ca.close();
     await cb.close();
   }
+});
+
+test("multiplayer draw and seven use the actual seat 2 and seat 4 animation anchors", async ({
+  page,
+}) => {
+  const previous = snapshot([card("viewer-held", "number", 8)]);
+  previous.players = Array.from({ length: 6 }, (_, seat) => ({
+    name: `玩家${seat}`,
+    connected: true,
+    occupied: true,
+    eliminated: false,
+    count: 7,
+    deadline: null,
+    rematch: false,
+  }));
+  previous.turn = 4;
+  await harness(page, previous);
+  await page.evaluate(() => {
+    document.querySelector(".opponent")!.outerHTML = Array.from(
+      { length: 5 },
+      (_, i) =>
+        `<div class="opponent" data-player="${i + 1}" style="position:fixed;left:${60 + 180 * i}px;top:80px;width:94px;height:141px"><span class="avatar" style="width:94px;height:141px;flex:none">${i + 1}</span></div>`,
+    ).join("");
+    Object.assign((document.querySelector(".draw-pile") as HTMLElement).style, {
+      position: "fixed",
+      left: "450px",
+      top: "330px",
+      width: "94px",
+      height: "141px",
+    });
+    const w = window as any;
+    w.anchorFlights = [];
+    const original = Element.prototype.animate;
+    Element.prototype.animate = function (keyframes: any, options: any) {
+      if (
+        this instanceof HTMLElement &&
+        this.classList.contains("motion-back")
+      ) {
+        const last = Array.isArray(keyframes) ? keyframes.at(-1) : null;
+        const destination = String(last?.transform).match(
+          /translate\(([-\d.]+)px,([-\d.]+)px\)/,
+        );
+        if (destination) {
+          const x =
+            parseFloat(this.style.left) + parseFloat(this.style.width) / 2;
+          const y =
+            parseFloat(this.style.top) + parseFloat(this.style.height) / 2;
+          w.anchorFlights.push({
+            from: { x, y },
+            to: {
+              x: x + Number(destination[1]),
+              y: y + Number(destination[2]),
+            },
+          });
+        }
+      }
+      return original.call(this, keyframes, options);
+    };
+  });
+  const anchors = await page.evaluate(() => {
+    const center = (selector: string) => {
+      const rect = document.querySelector(selector)!.getBoundingClientRect();
+      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    };
+    return {
+      deck: center(".draw-pile"),
+      two: center('.opponent[data-player="2"] .avatar'),
+      four: center('.opponent[data-player="4"] .avatar'),
+    };
+  });
+  const drew: View = {
+    ...previous,
+    revision: 2,
+    event: {
+      id: 1,
+      action: "draw",
+      actor: 4,
+      drawn: [0, 0, 0, 0, 2, 0],
+      swapped: false,
+      discarded: 0,
+      declaredUno: false,
+    },
+  };
+  await startTransition(page, previous, drew);
+  await completed(page);
+  const drawFlights = await page.evaluate(() => (window as any).anchorFlights);
+  expect(drawFlights).toEqual([
+    { from: anchors.deck, to: anchors.four },
+    { from: anchors.deck, to: anchors.four },
+  ]);
+
+  await page.evaluate(() => {
+    const w = window as any;
+    w.anchorFlights = [];
+    w.completed = false;
+    w.controller = new AbortController();
+  });
+  const seven = card("public-seven", "number", 7);
+  const swapped: View = {
+    ...previous,
+    revision: 3,
+    top: seven,
+    turn: 3,
+    event: {
+      id: 2,
+      action: "play",
+      actor: 2,
+      card: seven,
+      target: 4,
+      drawn: [0, 0, 0, 0, 0, 0],
+      swapped: true,
+      swaps: [
+        { from: 2, to: 4 },
+        { from: 4, to: 2 },
+      ],
+      discarded: 1,
+      declaredUno: false,
+    },
+  };
+  await startTransition(page, previous, swapped);
+  await completed(page);
+  const swaps = await page.evaluate(() => (window as any).anchorFlights);
+  expect(swaps).toEqual([
+    { from: anchors.two, to: anchors.four },
+    { from: anchors.four, to: anchors.two },
+  ]);
 });

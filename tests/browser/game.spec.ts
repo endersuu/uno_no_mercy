@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { DebugSnapshot } from "../../src/shared/types";
@@ -25,6 +26,7 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await b.goto(url);
   await b.locator("#name").fill("Bob");
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   await expect(a.locator(".hand .card")).toHaveCount(7);
   await expect(b.locator(".hand .card")).toHaveCount(7);
   await expect(a.locator(".opponent")).toContainText("Bob");
@@ -37,7 +39,7 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await third.close();
   await a.locator("#pause").click();
   await expect(a.locator("#rules")).toBeVisible();
-  await expect(b.locator(".pause-banner")).toContainText("对手正在查看规则");
+  await expect(b.locator(".pause-banner")).toContainText("查看规则");
   await expect(b.locator(".hand .card:enabled")).toHaveCount(0);
   await a.locator("#rules-done").click();
   await a.locator("#resume").click();
@@ -108,8 +110,13 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await expect(b.locator(".result")).toBeVisible();
   const finishedRound = await a.locator("#debug-round").inputValue();
   await a.locator("#rematch").click();
-  await expect(a.locator("#rematch")).toHaveText("已准备，等待对手…");
+  await expect(a.locator("#rematch")).toContainText("取消准备");
+  await expect(
+    b.locator(".round-ready-list li").filter({ hasText: "Alice" }),
+  ).toContainText("已准备");
   await b.locator("#rematch").click();
+  await expect(a.locator("#start-game")).toBeEnabled();
+  await a.locator("#start-game").click();
   await expect(a.locator(".result")).toHaveCount(0);
   await expect(a.locator(".hand .card")).toHaveCount(7);
   await expect(a.locator("#app")).toHaveAttribute("data-animating", "false");
@@ -144,7 +151,7 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await a.locator(".activity summary").click();
   await b.locator("#leave-room").click();
   await b.locator("#confirm-leave").click();
-  await expect(a.locator(".result")).toContainText("对手离开了房间");
+  await expect(a.locator(".result")).toContainText("离开了房间");
   await a.locator("#back-home").click();
   await expect(a.locator(".landing")).toBeVisible();
   const absent = await browser.newPage();

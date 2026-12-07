@@ -1,3 +1,4 @@
+import { readyAndStart, assertOpponentsFit } from "./lobby";
 import { test, expect, type Browser, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFile } from "node:fs/promises";
@@ -43,6 +44,7 @@ async function assertBoardFits(page: Page) {
       ".hand .uno-action-label",
       "#resume",
       "#rematch",
+      "#start-game",
     ];
     const handNode = document.querySelector<HTMLElement>(".hand")!;
     const hand = handNode.getBoundingClientRect();
@@ -274,6 +276,7 @@ async function pair(
   await expect(a).toHaveURL(/room=/);
   await b.goto(a.url());
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   await expect(a.locator(".game")).toBeVisible();
   await expect(b.locator(".game")).toBeVisible();
   await settled(a);
@@ -943,7 +946,7 @@ for (const viewport of [
       await expect(challenge.locator(".penalty-label")).toHaveText("质疑");
       await expect(challenge.locator(".penalty-outcome")).toHaveCount(2);
       await expect(challenge.locator(".penalty-outcome").nth(0)).toHaveText(
-        `成功：对方抽 ${penalty} 张`,
+        `成功：出牌者抽 ${penalty} 张`,
       );
       await expect(challenge.locator(".penalty-outcome").nth(1)).toHaveText(
         `失败：你抽 ${penalty + 2} 张`,
@@ -1189,4 +1192,139 @@ test("jump to a hidden playable card keeps its real identity when playing from a
       ),
     )
     .toEqual([playableId]);
+});
+
+function sixPlayerSnapshot(count = 24): View {
+  const view = denseSnapshot(count);
+  return {
+    ...view,
+    host: 0,
+    capacity: 6,
+    canStart: false,
+    direction: 1,
+    event: null,
+    penalty: 0,
+    lastPenalty: 0,
+    challenge: false,
+    canCatch: false,
+    catchTargets: [],
+    players: Array.from({ length: 6 }, (_, index) => ({
+      name: index === 0 ? "自己" : `对手${index}的长昵称`,
+      connected: true,
+      occupied: true,
+      eliminated: false,
+      ready: false,
+      count: index === 0 ? count : 24 - index,
+      deadline: null,
+      rematch: false,
+    })),
+  };
+}
+
+for (const viewport of [
+  { width: 1366, height: 768 },
+  { width: 390, height: 844 },
+  { width: 320, height: 568 },
+]) {
+  test(`six-player table and 24 cards remain usable at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    await denseGame(page, sixPlayerSnapshot());
+    await expect(page.locator(".opponent[data-player]")).toHaveCount(5);
+    for (let index = 1; index < 6; index++) {
+      await expect(
+        page.locator(`.opponent[data-player="${index}"]`),
+      ).toContainText(`对手${index}`);
+    }
+    expect((await visitEveryCard(page)).size).toBe(24);
+    await assertBoardFits(page);
+    await page.screenshot({ path: `/tmp/uno-six-dense-${viewport.width}.png` });
+    await assertOpponentsFit(page);
+  });
+}
+
+test("seven chooses a specific surviving opponent and cancelling sends no action", async ({
+  page,
+}) => {
+  const view = sixPlayerSnapshot(2);
+  view.hand = [
+    { id: "choose-seven", kind: "number", color: "red", value: 7 },
+    { id: "keep-blue", kind: "number", color: "blue", value: 3 },
+  ];
+  view.playable = ["choose-seven"];
+  view.players[2].eliminated = true;
+  await denseGame(page, view);
+  await page.locator('[data-card="choose-seven"]').click();
+  await expect(page.locator("#targets")).toBeVisible();
+  await expect(page.locator('#targets [data-target="0"]')).toHaveCount(0);
+  await expect(page.locator('#targets [data-target="2"]')).toHaveCount(0);
+  await expect(page.locator("#targets [data-target]")).toHaveCount(4);
+  await page.keyboard.press("Escape");
+  await expect(page.locator("#targets")).not.toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__viewportCommands.filter(
+        (command: any) => command.action?.type === "play",
+      ),
+    ),
+  ).toHaveLength(0);
+  await page.locator('[data-card="choose-seven"]').click();
+  await page.locator('#targets [data-target="4"]').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__viewportCommands
+          .filter((command: any) => command.action?.type === "play")
+          .map((command: any) => command.action),
+      ),
+    )
+    .toEqual([
+      expect.objectContaining({
+        type: "play",
+        cardId: "choose-seven",
+        target: 4,
+      }),
+    ]);
+});
+
+test("UNO catch chooses among eligible opponents and stale target selection closes", async ({
+  page,
+}) => {
+  const view = sixPlayerSnapshot(2);
+  view.catchTargets = [1, 4];
+  view.canCatch = true;
+  await denseGame(page, view);
+  await page.locator("#catch").click();
+  await expect(page.locator("#targets")).toBeVisible();
+  await expect(page.locator("#targets [data-target]")).toHaveCount(2);
+  await page.locator('#targets [data-target="4"]').click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).__viewportCommands
+          .filter((command: any) => command.action?.type === "catch")
+          .map((command: any) => command.action),
+      ),
+    )
+    .toEqual([{ type: "catch", target: 4 }]);
+  await page.locator("#catch").click();
+  await expect(page.locator("#targets")).toBeVisible();
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__setViewportState({
+      ...w.__viewportFixture,
+      revision: 2,
+      canCatch: false,
+      catchTargets: [],
+    });
+  });
+  await expect(page.locator("#targets")).not.toBeVisible();
+  expect(
+    await page.evaluate(() =>
+      (window as any).__viewportCommands.filter(
+        (command: any) => command.action?.type === "catch",
+      ),
+    ),
+  ).toHaveLength(1);
 });

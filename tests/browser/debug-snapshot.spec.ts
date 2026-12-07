@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { io } from "socket.io-client";
@@ -60,6 +61,7 @@ test("mobile debug export downloads the full round, keeps actions beyond the vis
     await b.goto(a.url());
     await b.locator("#name").fill("Bob");
     await b.getByRole("button", { name: "加入房间" }).click();
+    await readyAndStart([a, b]);
     for (const page of [a, b]) {
       await expect(page.locator(".hand .card")).toHaveCount(7);
       await settled(page);

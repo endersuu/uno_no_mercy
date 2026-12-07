@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { activityMarkup, describeActivity } from "../src/client/activity.js";
+import { describeEvent } from "../src/client/motion.js";
 import type {
   ActivityEntry,
   Card,
@@ -246,4 +247,252 @@ test("activity markup escapes names and fallback logs and never turns a private 
   const fallback = activityMarkup(view([], { log: [unsafeName] }));
   assert.match(fallback, /&lt;img/);
   assert.doesNotMatch(fallback, /<img/);
+});
+
+const multiplayer: Pick<View, "me" | "players"> = {
+  me: 0,
+  players: ["Alice", "Bob", "Carol", "Diego", "Eve", "Frank"].map((name) => ({
+    name,
+    connected: true,
+    count: 7,
+    deadline: null,
+    rematch: false,
+    occupied: true,
+    eliminated: false,
+  })),
+};
+
+test("multiplayer skip and reverse name the actual affected and next seats", () => {
+  const skip = describeActivity(
+    entry(
+      event({
+        actor: 2,
+        card: card("skip"),
+        drawn: [0, 0, 0, 0, 0, 0],
+        skipped: [3],
+      }),
+      { turn: 4 },
+    ),
+    multiplayer,
+  );
+  assert.match(skip.detail, /跳过 Diego，轮到 Eve/);
+  assert.doesNotMatch(skip.detail, /再出一张|Bob|你被跳过/);
+  const reverse = describeActivity(
+    entry(
+      event({
+        actor: 3,
+        card: card("reverse"),
+        drawn: [0, 0, 0, 0, 0, 0],
+        direction: -1,
+        skipped: [],
+      }),
+      { turn: 2 },
+    ),
+    multiplayer,
+  );
+  assert.match(reverse.detail, /方向已反转。轮到 Carol/);
+  assert.doesNotMatch(reverse.detail, /跳过|再出一张/);
+  const reverseDraw = describeActivity(
+    entry(
+      event({
+        actor: 3,
+        card: card("wild4"),
+        direction: -1,
+      }),
+      { turn: 2, penalty: 10 },
+    ),
+    multiplayer,
+  );
+  assert.match(reverseDraw.detail, /方向已反转/);
+  assert.match(reverseDraw.detail, /Carol 可以叠加/);
+});
+
+test("skip all reports all skipped opponents while granting only the actor another turn", () => {
+  const skip = describeActivity(
+    entry(
+      event({
+        actor: 4,
+        card: card("skipAll"),
+        skipped: [5, 0, 1, 2, 3],
+      }),
+      { turn: 4 },
+    ),
+    multiplayer,
+  );
+  assert.match(skip.detail, /跳过 Frank、你、Bob、Carol、Diego，Eve 再出一张/);
+});
+
+test("seven identifies its selected opponent and zero describes table-wide hand rotation", () => {
+  const seven = describeActivity(
+    entry(
+      event({
+        actor: 2,
+        card: card("number", 7),
+        swapped: true,
+        target: 5,
+        swaps: [
+          { from: 2, to: 5 },
+          { from: 5, to: 2 },
+        ],
+      }),
+      { turn: 3 },
+    ),
+    multiplayer,
+  );
+  assert.match(seven.detail, /Carol 与 Frank 交换了全部手牌。轮到 Diego/);
+  assert.doesNotMatch(seven.detail, /双方|Bob/);
+  const zero = describeActivity(
+    entry(
+      event({
+        actor: 2,
+        card: card("number", 0),
+        swapped: true,
+        direction: -1,
+        swaps: [0, 1, 2, 3, 4, 5].map((from) => ({ from, to: (from + 5) % 6 })),
+      }),
+      { turn: 1 },
+    ),
+    multiplayer,
+  );
+  assert.match(
+    zero.detail,
+    /所有仍在局的玩家按当前方向传递了全部手牌。轮到 Bob/,
+  );
+  assert.doesNotMatch(zero.detail, /双方交换/);
+});
+
+test("multiplayer catch and successful challenge use their explicit affected seat", () => {
+  const caught = describeActivity(
+    entry(
+      event({
+        actor: 4,
+        action: "catch",
+        target: 2,
+        drawn: [0, 0, 2, 0, 0, 0],
+        discarded: 0,
+      }),
+      { turn: 5 },
+    ),
+    multiplayer,
+  );
+  assert.match(caught.detail, /Carol罚抽 2 张/);
+  assert.doesNotMatch(caught.detail, /Bob|undefined/);
+  const challenged = describeActivity(
+    entry(
+      event({
+        actor: 4,
+        action: "challenge",
+        target: 2,
+        challengeWon: true,
+        drawn: [0, 0, 1, 0, 0, 0],
+        discarded: 0,
+        eliminated: [2],
+      }),
+      { turn: 4, previousPenalty: 10 },
+    ),
+    multiplayer,
+  );
+  assert.match(challenged.detail, /Carol承担全部累计罚抽，实际抽 1 张/);
+  assert.match(challenged.detail, /Eve继续出牌/);
+  assert.match(challenged.detail, /Carol达到 25 张手牌，已淘汰。其余玩家继续/);
+  assert.doesNotMatch(challenged.detail, /获胜|undefined/);
+});
+
+test("Mercy elimination keeps multiplayer play going and identifies a nonadjacent final winner", () => {
+  const mercyEvent = event({
+    actor: 5,
+    action: "draw",
+    drawn: [0, 0, 0, 0, 0, 4],
+    discarded: 0,
+    eliminated: [5],
+  });
+  const continuing = describeActivity(
+    entry(mercyEvent, { turn: 2 }),
+    multiplayer,
+  );
+  assert.match(
+    continuing.detail,
+    /Frank达到 25 张手牌，已淘汰。其余玩家继续，轮到 Carol/,
+  );
+  assert.doesNotMatch(continuing.detail, /牌堆已无|获胜|继续出牌/);
+  const finished = describeActivity(
+    entry(mercyEvent, { turn: 2, winner: 2 }),
+    multiplayer,
+  );
+  assert.match(finished.detail, /Frank达到 25 张手牌，Carol获胜/);
+  assert.doesNotMatch(finished.detail, /undefined|其余玩家继续/);
+});
+
+test("multiplayer activity escapes selected targets and does not expose transferred private cards", () => {
+  const dangerousName = '<script>alert("target")</script>';
+  const swap = entry(
+    event({
+      actor: 4,
+      card: card("number", 7),
+      target: 5,
+      swapped: true,
+      swaps: [
+        { from: 4, to: 5 },
+        { from: 5, to: 4 },
+      ],
+    }),
+    { turn: 5 },
+  );
+  const markup = activityMarkup(
+    view([swap], {
+      ...multiplayer,
+      players: multiplayer.players.map((player, seat) =>
+        seat === 5 ? { ...player, name: dangerousName } : player,
+      ),
+      hand: [{ id: "private-transferred-card", kind: "wild10", color: null }],
+    }),
+  );
+  assert.match(markup, /&lt;script&gt;/);
+  assert.doesNotMatch(markup, /<script>|private-transferred-card/);
+});
+
+test("live feedback identifies later seats and a leave winner even if the last card event is unchanged", () => {
+  const challenge = event({
+    actor: 4,
+    action: "challenge",
+    target: 2,
+    challengeWon: true,
+    drawn: [0, 0, 1, 0, 0, 0],
+    discarded: 0,
+    eliminated: [2],
+  });
+  const live = describeEvent(
+    view([], {
+      ...multiplayer,
+      event: challenge,
+      turn: 4,
+    }),
+  );
+  assert.match(live.detail, /Carol承担全部累计罚抽，已抽 1 张/);
+  assert.match(live.detail, /Carol达到 25 张手牌，已淘汰/);
+  assert.doesNotMatch(live.detail, /undefined|获胜/);
+
+  const lastPlay = event({ actor: 4, card: card("number", 3) });
+  const afterLeave = describeEvent(
+    view([entry(lastPlay, { turn: 5 })], {
+      ...multiplayer,
+      event: lastPlay,
+      phase: "finished",
+      winner: 4,
+      reason: "其他玩家已离开。",
+    }),
+  );
+  assert.match(afterLeave.detail, /Eve获胜。其他玩家已离开/);
+  assert.doesNotMatch(afterLeave.detail, /出完所有手牌/);
+
+  const beforeFirstPlay = describeEvent(
+    view([], {
+      ...multiplayer,
+      phase: "finished",
+      winner: 3,
+      reason: "其他玩家已离开。",
+    }),
+  );
+  assert.match(beforeFirstPlay.detail, /Diego获胜/);
+  assert.equal(beforeFirstPlay.title, "本局结束");
 });

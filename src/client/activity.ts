@@ -2,6 +2,7 @@ import {
   colorNames,
   kindNames,
   type ActivityEntry,
+  type GameEvent,
   type View,
 } from "../shared/types";
 import { cardMarkup } from "./cards";
@@ -21,16 +22,54 @@ const escape = (text: string) =>
       ]!,
   );
 
+/** Names and effect targets refer to stable seat indices, including spectators. */
+export function playerName(viewer: Viewer, seat: number): string {
+  if (seat === viewer.me) return "你";
+  const name = viewer.players[seat]?.name;
+  return name && name !== "等待玩家" ? name : `玩家 ${seat + 1}`;
+}
+
+export function affectedTarget(
+  event: GameEvent,
+  viewer: Viewer,
+): number | undefined {
+  if (event.target !== undefined) return event.target;
+  const drawn = event.drawn.findIndex(
+    (count, seat) => seat !== event.actor && count > 0,
+  );
+  if (drawn >= 0) return drawn;
+  // Old two-player snapshots did not include the affected seat.
+  if (viewer.players.length === 2)
+    return viewer.players.findIndex((_, seat) => seat !== event.actor);
+  return undefined;
+}
+
+export function swapTransfers(event: GameEvent, viewer: Viewer) {
+  if (event.swaps) return event.swaps;
+  const target = affectedTarget(event, viewer);
+  return target === undefined
+    ? []
+    : [
+        { from: event.actor, to: target },
+        { from: target, to: event.actor },
+      ];
+}
+
+export function skippedPlayers(event: GameEvent, viewer: Viewer): number[] {
+  if (event.skipped) return event.skipped;
+  if (viewer.players.length === 2)
+    return viewer.players.flatMap((_, seat) =>
+      seat === event.actor ? [] : [seat],
+    );
+  return [];
+}
+
 /** Describe the state captured with this action, never the current board state. */
 export function describeActivity(
   entry: ActivityEntry,
   viewer: Viewer,
 ): ActivityDescription {
-  const name = (seat: number) => {
-    if (seat === viewer.me) return "你";
-    const player = viewer.players[seat]?.name;
-    return player && player !== "等待玩家" ? player : "对方";
-  };
+  const name = (seat: number) => playerName(viewer, seat);
   const event = entry.event;
   if (!event)
     return {
@@ -39,9 +78,20 @@ export function describeActivity(
       glyph: "▶",
     };
   const actor = name(event.actor);
-  const other = name(1 - event.actor);
+  const affected = affectedTarget(event, viewer);
+  const other = affected === undefined ? "被罚玩家" : name(affected);
   const target = name(entry.turn);
   const finished = entry.winner !== null;
+  const eliminated =
+    event.eliminated ??
+    (finished && !event.card
+      ? event.drawn.flatMap((count, seat) =>
+          count > 0 && seat !== entry.winner ? [seat] : [],
+        )
+      : []);
+  const actorEliminated = eliminated.includes(event.actor);
+  const nextTurn =
+    entry.turn === event.actor ? `${actor} 再出一张。` : `轮到 ${target}。`;
   const parts: string[] = [];
   let title: string;
   let glyph = "•";
@@ -54,8 +104,26 @@ export function describeActivity(
     if (finished) {
       parts.push(`${name(entry.winner!)}出完所有手牌，获胜。`);
     } else if (event.swapped) {
-      parts.push(`双方交换了全部手牌。轮到 ${target}。`);
+      const transfers = swapTransfers(event, viewer);
+      if (event.card.value === 0 && transfers.length > 2)
+        parts.push(
+          `所有仍在局的玩家按当前方向传递了全部手牌。轮到 ${target}。`,
+        );
+      else if (viewer.players.length === 2)
+        parts.push(`双方交换了全部手牌。轮到 ${target}。`);
+      else {
+        const partner = transfers.find(
+          (transfer) => transfer.from === event.actor,
+        )?.to;
+        parts.push(
+          partner === undefined
+            ? `已完成手牌交换。轮到 ${target}。`
+            : `${actor} 与 ${name(partner)} 交换了全部手牌。轮到 ${target}。`,
+        );
+      }
     } else if (entry.penalty > 0) {
+      if (event.card.kind === "wild4" && event.direction !== undefined)
+        parts.push("出牌方向已反转。");
       const challenge =
         event.card.kind === "draw4" || event.card.kind === "wild4";
       parts.push(
@@ -63,8 +131,14 @@ export function describeActivity(
       );
     } else if (event.card.kind === "roulette") {
       parts.push(`等待 ${target} 选择轮盘颜色，再抽到该颜色为止。`);
+    } else if (event.card.kind === "reverse" && entry.turn !== event.actor) {
+      parts.push(`出牌方向已反转。${nextTurn}`);
     } else if (["skip", "reverse", "skipAll"].includes(event.card.kind)) {
-      parts.push(`跳过 ${other}，${actor} 再出一张。`);
+      const skipped = skippedPlayers(event, viewer);
+      const skippedNames = skipped.map(name).join("、");
+      parts.push(
+        `跳过 ${skippedNames || (event.card.kind === "skipAll" ? "其他所有玩家" : "下一位玩家")}，${nextTurn}`,
+      );
     } else {
       parts.push(`当前颜色：${colorNames[entry.color]}。轮到 ${target}。`);
     }
@@ -74,14 +148,15 @@ export function describeActivity(
     glyph = event.challengeWon ? "✓" : "!";
     if (event.challengeWon) {
       parts.push(
-        `${other}承担全部累计罚抽，实际抽 ${event.drawn[1 - event.actor]} 张；${actor}抽 0 张。罚抽已清零。`,
+        `${other}承担全部累计罚抽，实际抽 ${affected === undefined ? 0 : (event.drawn[affected] ?? 0)} 张；${actor}抽 0 张。罚抽已清零。`,
       );
       if (!finished) parts.push(`${actor}继续出牌。`);
     } else {
       parts.push(
-        `按累计罚抽 +2 结算，${actor}实际抽 ${event.drawn[event.actor]} 张。罚抽已清零。`,
+        `按累计罚抽 +2 结算，${actor}实际抽 ${event.drawn[event.actor] ?? 0} 张。罚抽已清零。`,
       );
-      if (!finished) parts.push(`跳过 ${actor} 的回合。`);
+      if (!finished && !actorEliminated)
+        parts.push(`跳过 ${actor} 的回合。轮到 ${target}。`);
     }
   } else if (event.action === "uno") {
     title = `${actor} 喊了 UNO！`;
@@ -89,25 +164,33 @@ export function describeActivity(
     glyph = "UNO";
   } else if (event.action === "catch") {
     title = `${actor} 抓到漏喊 UNO`;
-    parts.push(`${other}罚抽 ${event.drawn[1 - event.actor]} 张。`);
+    parts.push(
+      `${other}罚抽 ${affected === undefined ? 0 : (event.drawn[affected] ?? 0)} 张。`,
+    );
     glyph = "!";
   } else if (event.action === "roulette") {
     title = `${actor} 完成颜色轮盘`;
     parts.push(
-      `选择${colorNames[entry.color]}，抽了 ${event.drawn[event.actor]} 张。`,
+      `选择${colorNames[entry.color]}，抽了 ${event.drawn[event.actor] ?? 0} 张。`,
     );
-    if (!finished) parts.push(`跳过 ${actor} 的回合。`);
+    if (!finished && !actorEliminated)
+      parts.push(`跳过 ${actor} 的回合。轮到 ${target}。`);
     glyph = "◉";
   } else {
-    const count = event.drawn[event.actor];
+    const count = event.drawn[event.actor] ?? 0;
     glyph = `+${count}`;
     if ((entry.previousPenalty ?? 0) > 0) {
       title = `${actor} 接受罚抽`;
       parts.push(`累计罚抽 ${entry.previousPenalty} 张，实际抽 ${count} 张。`);
-      if (!finished) parts.push(`罚抽已清零，跳过 ${actor} 的回合。`);
+      if (!finished)
+        parts.push(
+          actorEliminated
+            ? "罚抽已清零。"
+            : `罚抽已清零，跳过 ${actor} 的回合。轮到 ${target}。`,
+        );
     } else {
       title = `${actor} 抽了 ${count} 张牌`;
-      if (!finished)
+      if (!finished && !actorEliminated)
         parts.push(
           entry.turn === event.actor
             ? "抽到了可出的牌，继续出牌。"
@@ -115,11 +198,17 @@ export function describeActivity(
         );
     }
   }
-  // Non-play actions can end the round only when a draw reaches the Mercy limit.
-  if (finished && !event.card)
-    parts.push(
-      `${name(1 - entry.winner!)}达到 25 张手牌，${name(entry.winner!)}获胜。`,
-    );
+  if (eliminated.length) {
+    const names = eliminated.map(name).join("、");
+    if (finished)
+      parts.push(`${names}达到 25 张手牌，${name(entry.winner!)}获胜。`);
+    else
+      parts.push(
+        `${names}达到 25 张手牌，已淘汰。其余玩家继续，轮到 ${target}。`,
+      );
+  } else if (finished && !event.card) {
+    parts.push(`${name(entry.winner!)}获胜。${entry.reason}`);
+  }
   return { title, detail: parts.join(""), glyph };
 }
 

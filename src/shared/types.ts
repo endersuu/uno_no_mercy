@@ -1,5 +1,7 @@
 export const COLORS = ["red", "yellow", "green", "blue"] as const;
 export const RECONNECT_GRACE_MS = 5 * 60_000;
+export const MIN_PLAYERS = 2;
+export const MAX_PLAYERS = 6;
 export type Color = (typeof COLORS)[number];
 export type Kind =
   | "number"
@@ -20,11 +22,23 @@ export interface Card {
   value?: number;
 }
 export type Action =
-  | { type: "play"; cardId: string; color?: Color; uno?: boolean }
-  | { type: "draw" | "challenge" | "uno" | "catch" }
+  | {
+      type: "play";
+      cardId: string;
+      color?: Color;
+      uno?: boolean;
+      target?: number;
+    }
+  | { type: "draw" | "challenge" | "uno" }
+  | { type: "catch"; target?: number }
   | { type: "roulette"; color: Color };
 export type RoomAction =
-  Action | { type: "pause" } | { type: "resume" } | { type: "rematch" };
+  | Action
+  | { type: "pause" }
+  | { type: "resume" }
+  | { type: "rematch" }
+  | { type: "start" }
+  | { type: "ready"; ready: boolean };
 
 export interface DebugRoundSummary {
   roundId: string;
@@ -43,6 +57,8 @@ export interface DebugGameState {
   discard: Card[];
   color: Color;
   turn: number;
+  direction: 1 | -1;
+  eliminated: boolean[];
   penalty: number;
   lastPenalty: number;
   challenge: { offender: number; illegal: boolean } | null;
@@ -69,6 +85,8 @@ export interface DebugAction {
   cardId?: string;
   color?: Color;
   uno?: boolean;
+  target?: number;
+  ready?: boolean;
 }
 export interface DebugEntry {
   sequence: number;
@@ -109,6 +127,11 @@ export interface GameEvent {
   discarded: number;
   challengeWon?: boolean;
   declaredUno: boolean;
+  target?: number;
+  swaps?: { from: number; to: number }[];
+  skipped?: number[];
+  eliminated?: number[];
+  direction?: 1 | -1;
 }
 /** A public action and its resolved state, kept for the visual activity log. */
 export interface ActivityEntry {
@@ -129,6 +152,9 @@ export interface PlayerView {
   count: number;
   deadline: number | null;
   rematch: boolean;
+  ready?: boolean;
+  occupied?: boolean;
+  eliminated?: boolean;
 }
 export interface View {
   activity?: ActivityEntry[];
@@ -138,6 +164,11 @@ export interface View {
   room: string;
   revision: number;
   me: number;
+  host?: number;
+  capacity?: number;
+  canStart?: boolean;
+  catchTargets?: number[];
+  direction?: 1 | -1;
   players: PlayerView[];
   phase: "waiting" | "playing" | "finished";
   hand: Card[];

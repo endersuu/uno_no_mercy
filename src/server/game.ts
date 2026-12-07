@@ -1,6 +1,8 @@
 import { randomInt, randomUUID } from "node:crypto";
 import {
   COLORS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
   colorNames,
   kindNames,
   type Action,
@@ -21,6 +23,8 @@ export interface Game {
   discard: Card[];
   color: Color;
   turn: number;
+  direction: 1 | -1;
+  eliminated: boolean[];
   penalty: number;
   lastPenalty: number;
   challenge: null | {
@@ -73,9 +77,18 @@ export function deck(): Card[] {
 export function newGame(
   turn = 0,
   captureInitialDeck?: (cards: Card[]) => void,
+  playerCount = 2,
 ): Game {
+  if (
+    !Number.isInteger(playerCount) ||
+    playerCount < MIN_PLAYERS ||
+    playerCount > MAX_PLAYERS
+  )
+    throw Error(`对局人数必须为 ${MIN_PLAYERS}–${MAX_PLAYERS} 人。`);
+  if (!Number.isInteger(turn) || turn < 0 || turn >= playerCount)
+    throw Error("无效的起始玩家。");
   const pile = shuffle(deck()),
-    hands = [[], []] as Card[][];
+    hands = Array.from({ length: playerCount }, () => [] as Card[]);
   captureInitialDeck?.([...pile]);
   for (let i = 0; i < 7; i++) for (const hand of hands) hand.push(pile.pop()!);
   const discard: Card[] = [];
@@ -90,6 +103,8 @@ export function newGame(
     discard,
     color: discard.at(-1)!.color!,
     turn,
+    direction: 1,
+    eliminated: Array<boolean>(playerCount).fill(false),
     penalty: 0,
     lastPenalty: 0,
     challenge: null,
@@ -98,7 +113,7 @@ export function newGame(
     reason: "",
     log: ["新一局开始，每人 7 张牌。"],
     activity: [],
-    vulnerable: [false, false],
+    vulnerable: Array<boolean>(playerCount).fill(false),
   };
   g.activity.push(activityEntry(g, [...g.log]));
   return g;
@@ -140,6 +155,52 @@ export function playable(
   );
 }
 const actionNotes = new WeakMap<Game, string[]>();
+interface ActionEffects {
+  drawn: number[];
+  target?: number;
+  swaps: { from: number; to: number }[];
+  skipped: number[];
+  eliminated: number[];
+}
+const actionEffects = new WeakMap<Game, ActionEffects>();
+function activePlayers(g: Game): number[] {
+  return g.hands.flatMap((_, p) => (g.eliminated[p] ? [] : [p]));
+}
+/** Seat indices remain stable throughout a round, including after elimination. */
+export function nextActivePlayer(g: Game, from: number, steps = 1): number {
+  if (!activePlayers(g).length) return from;
+  let p = from;
+  for (let i = 0; i < steps; i++) {
+    do {
+      p = (p + g.direction + g.hands.length) % g.hands.length;
+    } while (g.eliminated[p]);
+  }
+  return p;
+}
+/** Keep eliminated hands in the snapshot so all 168 cards remain accounted for. */
+export function eliminatePlayer(g: Game, p: number, reason: string): void {
+  if (g.winner !== null || g.eliminated[p]) return;
+  if (!Number.isInteger(p) || p < 0 || p >= g.hands.length)
+    throw Error("无效玩家。");
+  g.eliminated[p] = true;
+  g.vulnerable[p] = false;
+  actionEffects.get(g)?.eliminated.push(p);
+  note(g, `玩家 ${p + 1} 淘汰：${reason}`);
+  if (g.challenge?.offender === p) g.challenge = null;
+  if (g.turn === p) {
+    g.penalty = 0;
+    g.lastPenalty = 0;
+    g.challenge = null;
+    g.roulette = false;
+    g.turn = nextActivePlayer(g, p);
+  }
+  const remaining = activePlayers(g);
+  if (remaining.length === 1)
+    win(g, remaining[0], `其余玩家均已淘汰，成为最后的存活玩家。${reason}`);
+}
+function closeUnoWindow(g: Game): void {
+  g.vulnerable.fill(false);
+}
 function note(g: Game, text: string) {
   actionNotes.get(g)?.push(text);
   g.log.push(text);
@@ -170,8 +231,10 @@ function win(g: Game, p: number, reason: string) {
   g.challenge = null;
   g.roulette = false;
   g.penalty = 0;
+  g.lastPenalty = 0;
 }
 function take(g: Game, p: number): Card | undefined {
+  if (g.eliminated[p] || g.winner !== null) return;
   if (!g.deck.length) {
     const top = g.discard.pop()!;
     g.deck = shuffle(g.discard);
@@ -180,41 +243,47 @@ function take(g: Game, p: number): Card | undefined {
   const c = g.deck.pop();
   if (!c) return;
   g.hands[p].push(c);
+  const effects = actionEffects.get(g);
+  if (effects) effects.drawn[p]++;
   g.vulnerable[p] = false;
   if (g.hands[p].length >= 25)
-    win(g, 1 - p, "对手达到 25 张手牌，触发 Mercy 淘汰。");
+    eliminatePlayer(g, p, "达到 25 张手牌，触发 Mercy 淘汰。");
   return c;
 }
 function takeMany(g: Game, p: number, n: number) {
-  for (let i = 0; i < n && g.winner === null; i++) if (!take(g, p)) break;
+  for (let i = 0; i < n && g.winner === null && !g.eliminated[p]; i++)
+    if (!take(g, p)) break;
 }
 export function act(g: Game, p: number, a: Action): void {
-  const allHeldIds = new Set(g.hands.flat().map((c) => c.id));
+  if (!Number.isInteger(p) || p < 0 || p >= g.hands.length)
+    throw Error("无效玩家。");
   const card =
     a.type === "play" ? g.hands[p].find((c) => c.id === a.cardId) : undefined;
   const previousCount = g.hands[p].length;
   const challengeWon = g.challenge?.illegal;
   const previousPenalty = g.penalty;
   const messages: string[] = [];
+  const effects: ActionEffects = {
+    drawn: g.hands.map(() => 0),
+    swaps: [],
+    skipped: [],
+    eliminated: [],
+  };
   actionNotes.set(g, messages);
+  actionEffects.set(g, effects);
   try {
     applyAction(g, p, a);
   } finally {
     actionNotes.delete(g);
+    actionEffects.delete(g);
   }
-  const swapped =
-    !!card &&
-    card.kind === "number" &&
-    (card.value === 0 || card.value === 7) &&
-    g.winner === null;
+  const swapped = effects.swaps.length > 0;
   g.event = {
     id: (g.event?.id ?? 0) + 1,
     action: a.type,
     actor: p,
     ...(card ? { card } : {}),
-    drawn: g.hands.map(
-      (hand) => hand.filter((c) => !allHeldIds.has(c.id)).length,
-    ),
+    drawn: effects.drawn,
     swapped,
     discarded:
       a.type === "play" && !swapped ? previousCount - g.hands[p].length : 0,
@@ -222,12 +291,19 @@ export function act(g: Game, p: number, a: Action): void {
     declaredUno:
       a.type === "uno" ||
       (a.type === "play" && !!a.uno && g.hands[p].length === 1),
+    ...(effects.target === undefined ? {} : { target: effects.target }),
+    ...(effects.swaps.length ? { swaps: effects.swaps } : {}),
+    ...(effects.skipped.length ? { skipped: effects.skipped } : {}),
+    ...(effects.eliminated.length ? { eliminated: effects.eliminated } : {}),
+    direction: g.direction,
   };
   g.activity.push(activityEntry(g, messages, previousPenalty));
   g.activity = g.activity.slice(-12);
 }
 function applyAction(g: Game, p: number, a: Action): void {
   if (g.winner !== null) throw Error("本局已经结束。");
+  if (g.eliminated[p]) throw Error("你已淘汰，请等待本局结束。");
+  const effects = actionEffects.get(g)!;
   const requiresTurn = a.type !== "uno" && a.type !== "catch";
   if (requiresTurn) {
     if (g.turn !== p) throw Error("还没轮到你。");
@@ -242,16 +318,25 @@ function applyAction(g: Game, p: number, a: Action): void {
       return;
     }
     case "catch": {
-      if (!g.vulnerable[1 - p]) throw Error("对手没有漏喊 UNO。");
-      takeMany(g, 1 - p, 2);
-      g.vulnerable[1 - p] = false;
-      note(g, `抓到漏喊 UNO！玩家 ${2 - p} 罚抽 2 张。`);
+      const targets = activePlayers(g).filter(
+        (q) => q !== p && g.vulnerable[q],
+      );
+      if (a.target === undefined && targets.length > 1)
+        throw Error("请选择要抓漏喊的玩家。");
+      const target = a.target ?? targets[0];
+      if (!Number.isInteger(target) || !targets.includes(target))
+        throw Error("该玩家没有漏喊 UNO。");
+      effects.target = target;
+      takeMany(g, target, 2);
+      g.vulnerable[target] = false;
+      note(g, `抓到漏喊 UNO！玩家 ${target + 1} 罚抽 2 张。`);
       return;
     }
     case "challenge": {
       const c = g.challenge;
       if (!c) throw Error("当前不能质疑。");
-      g.vulnerable[1 - p] = false;
+      effects.target = c.offender;
+      closeUnoWindow(g);
       const total = g.penalty;
       g.challenge = null;
       // A challenge settles the entire stack, regardless of its outcome.
@@ -266,7 +351,8 @@ function applyAction(g: Game, p: number, a: Action): void {
       } else {
         const n = total + 2;
         takeMany(g, p, n);
-        g.turn = 1 - p;
+        g.turn = nextActivePlayer(g, p);
+        effects.skipped.push(p);
         note(g, `质疑失败：罚抽 ${n} 张，跳过回合。`);
       }
       return;
@@ -274,11 +360,11 @@ function applyAction(g: Game, p: number, a: Action): void {
     case "roulette": {
       if (!g.roulette) throw Error("无效操作。");
       if (!COLORS.includes(a.color)) throw Error("请先选择轮盘颜色。");
-      g.vulnerable[1 - p] = false;
+      closeUnoWindow(g);
       g.color = a.color;
       const revealed: string[] = [];
       let n = 0;
-      while (g.winner === null) {
+      while (g.winner === null && !g.eliminated[p]) {
         const c = take(g, p);
         if (!c) break;
         n++;
@@ -289,7 +375,8 @@ function applyAction(g: Game, p: number, a: Action): void {
       }
       if (revealed.length) note(g, `轮盘公开翻牌：${revealed.join(" → ")}`);
       g.roulette = false;
-      g.turn = 1 - p;
+      g.turn = nextActivePlayer(g, p);
+      effects.skipped.push(p);
       note(
         g,
         `玩家 ${p + 1} 选择${colorNames[a.color]}，轮盘抽取 ${n} 张，跳过回合。`,
@@ -299,22 +386,23 @@ function applyAction(g: Game, p: number, a: Action): void {
     case "draw": {
       if (!g.penalty && g.hands[p].some((c) => playable(g, c)))
         throw Error("有可出的牌，请先出牌。");
-      g.vulnerable[1 - p] = false;
+      closeUnoWindow(g);
       g.challenge = null;
       if (g.penalty) {
         const n = g.penalty;
         takeMany(g, p, n);
         g.penalty = 0;
         g.lastPenalty = 0;
-        g.turn = 1 - p;
+        g.turn = nextActivePlayer(g, p);
+        effects.skipped.push(p);
         note(g, `玩家 ${p + 1} 接受罚抽 ${n} 张，跳过回合。`);
         return;
       }
       let n = 0;
-      while (g.winner === null) {
+      while (g.winner === null && !g.eliminated[p]) {
         const c = take(g, p);
         if (!c) {
-          g.turn = 1 - p;
+          g.turn = nextActivePlayer(g, p);
           break;
         }
         n++;
@@ -332,8 +420,22 @@ function applyAction(g: Game, p: number, a: Action): void {
         (!a.color || !COLORS.includes(a.color))
       )
         throw Error("请选择有效的颜色。");
+      const active = activePlayers(g);
+      let swapTarget: number | undefined;
+      if (card.kind === "number" && card.value === 7 && g.hands[p].length > 1) {
+        swapTarget =
+          a.target ??
+          (active.length === 2 ? nextActivePlayer(g, p) : undefined);
+        if (
+          swapTarget === undefined ||
+          !Number.isInteger(swapTarget) ||
+          swapTarget === p ||
+          !active.includes(swapTarget)
+        )
+          throw Error("请选择一位尚未淘汰的其他玩家交换手牌。");
+      }
       const previous = g.penalty;
-      g.vulnerable[1 - p] = false;
+      closeUnoWindow(g);
       g.challenge = null;
       if (CHALLENGEABLE_KINDS.has(card.kind)) {
         // Check alternatives before this play changes the active color or penalty.
@@ -362,11 +464,31 @@ function applyAction(g: Game, p: number, a: Action): void {
         win(g, p, "率先出完所有手牌。");
         return;
       }
-      g.turn = 1 - p;
-      if (card.kind === "number" && (card.value === 7 || card.value === 0)) {
-        [g.hands[0], g.hands[1]] = [g.hands[1], g.hands[0]];
-        g.vulnerable = g.hands.map((h) => h.length === 1);
-        note(g, "双方交换了全部手牌。");
+      if (card.kind === "reverse" || card.kind === "wild4")
+        g.direction = g.direction === 1 ? -1 : 1;
+      g.turn = nextActivePlayer(g, p);
+      if (swapTarget !== undefined) {
+        [g.hands[p], g.hands[swapTarget]] = [g.hands[swapTarget], g.hands[p]];
+        effects.target = swapTarget;
+        effects.swaps.push(
+          { from: p, to: swapTarget },
+          { from: swapTarget, to: p },
+        );
+        for (const q of [p, swapTarget])
+          g.vulnerable[q] = g.hands[q].length === 1;
+        note(g, `玩家 ${p + 1} 与玩家 ${swapTarget + 1} 交换了全部手牌。`);
+      } else if (card.kind === "number" && card.value === 0) {
+        const previousHands = [...g.hands];
+        for (const from of active) {
+          const to = nextActivePlayer(g, from);
+          g.hands[to] = previousHands[from];
+          effects.swaps.push({ from, to });
+          g.vulnerable[to] = g.hands[to].length === 1;
+        }
+        note(
+          g,
+          `所有尚未淘汰的玩家按${g.direction === 1 ? "顺时针" : "逆时针"}方向传递手牌。`,
+        );
       } else {
         g.vulnerable[p] = g.hands[p].length === 1 && !a.uno;
       }
@@ -374,7 +496,16 @@ function applyAction(g: Game, p: number, a: Action): void {
         g.vulnerable[p] = false;
         note(g, `玩家 ${p + 1} 喊了 UNO！`);
       }
-      if (["skip", "reverse", "skipAll"].includes(card.kind)) g.turn = p;
+      if (card.kind === "skip") {
+        effects.skipped.push(g.turn);
+        g.turn = nextActivePlayer(g, p, 2);
+      } else if (card.kind === "reverse" && active.length === 2) {
+        effects.skipped.push(g.turn);
+        g.turn = p;
+      } else if (card.kind === "skipAll") {
+        effects.skipped.push(...active.filter((q) => q !== p));
+        g.turn = p;
+      }
       if (amount(card)) {
         g.penalty = previous + amount(card);
         g.lastPenalty = amount(card);

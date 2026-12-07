@@ -248,19 +248,21 @@ io.on("connection", (socket) => {
           "pause",
           "resume",
           "rematch",
+          "ready",
+          "start",
         ].includes(a.type)
       )
         throw Error("无效操作。");
       // Remember the live round before a successful move can finish it. This
       // also counts a final move just after UTC midnight in that day's audience.
-      const { r, p } = rooms.find(socket.id);
-      const before = rooms.view(r, p);
-      const participants = r.seats.flatMap((s) =>
-        s?.socket ? [s.socket] : [],
+      const { r } = rooms.find(socket.id);
+      const participants = r.seats.flatMap((s, p) =>
+        s?.socket ? [{ id: s.socket, before: rooms.view(r, p) }] : [],
       );
       rooms.update(socket.id, d.revision as number, a as RoomAction);
-      if (!["pause", "resume", "rematch"].includes(a.type))
-        for (const id of participants) analytics.observeState(id, before);
+      if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
+        for (const { id, before } of participants)
+          analytics.observeState(id, before);
       ack({ ok: true });
     } catch (e) {
       ack({ ok: false, error: e instanceof Error ? e.message : "请求失败。" });

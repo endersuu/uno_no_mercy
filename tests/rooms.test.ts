@@ -12,6 +12,9 @@ function setup() {
   );
   const host = rooms.create("a", "Alice");
   const guest = rooms.join(host.room, "b", "Bob");
+  rooms.update("a", views.get("a")!.revision, { type: "ready", ready: true });
+  rooms.update("b", views.get("b")!.revision, { type: "ready", ready: true });
+  rooms.update("a", views.get("a")!.revision, { type: "start" });
   return {
     rooms,
     host,
@@ -22,7 +25,7 @@ function setup() {
     },
   };
 }
-test("room starts with two humans, third player rejected; private hands", () => {
+test("room starts after both prepare and host starts; late joining rejected; private hands", () => {
   const { rooms, host, views } = setup();
   assert.throws(() => rooms.join(host.room, "c", "Carol"));
   const a = views.get("a")!,
@@ -107,7 +110,9 @@ test("connected players do not expire merely for being idle longer than five min
   assert.equal(rooms.rooms.has(host.room), true);
   assert.equal(views.get("a")!.phase, "playing");
   assert.equal(views.get("a")!.disconnected, false);
-  assert.ok(views.get("a")!.players.every((player) => player.deadline === null));
+  assert.ok(
+    views.get("a")!.players.every((player) => player.deadline === null),
+  );
 });
 test("explicit leave ends immediately; last seat leaving deletes room", () => {
   const { rooms, host, views } = setup();
@@ -146,23 +151,30 @@ test("empty waiting room deleted immediately or after disconnect grace", () => {
   r.expire();
   assert.equal(r.rooms.size, 0);
 });
-test("waiting player reconnect starts game when guest already seated", () => {
+test("waiting player reconnect stays in lobby and does not bypass readiness", () => {
   const r = new Rooms(() => {});
   const a = r.create("a", "Alice");
   r.disconnect("a");
   r.join(a.room, "b", "Bob");
   r.join(a.room, "a2", "Alice", a.token);
-  assert.ok(r.rooms.get(a.room)!.game);
+  assert.equal(r.rooms.get(a.room)!.game, null);
+  assert.equal(r.rooms.get(a.room)!.seats[0]!.ready, false);
 });
-test("both must vote to rematch; new deck; stale actions rejected", () => {
+test("both prepare again and host explicitly starts rematch; new deck; stale actions rejected", () => {
   const { rooms, host, views } = setup();
   const r = rooms.rooms.get(host.room)!;
   r.game!.winner = 0;
   const old = r.game;
-  rooms.update("a", views.get("a")!.revision, { type: "rematch" });
+  const revision = views.get("a")!.revision;
+  rooms.update("a", revision, { type: "rematch" });
   assert.equal(r.game, old);
-  assert.throws(() => rooms.update("b", 0, { type: "rematch" }));
-  rooms.update("b", views.get("b")!.revision, { type: "rematch" });
+  assert.throws(
+    () => rooms.update("a", revision, { type: "start" }),
+    /状态已更新/,
+  );
+  rooms.update("b", revision, { type: "rematch" });
+  assert.equal(r.game, old);
+  rooms.update("a", views.get("a")!.revision, { type: "start" });
   assert.notEqual(r.game, old);
   assert.equal(views.get("a")!.activity!.length, 1);
   assert.equal(views.get("a")!.activity![0].event, null);

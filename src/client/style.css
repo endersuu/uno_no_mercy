@@ -450,21 +450,30 @@ footer small {
   letter-spacing: -2px;
 }
 .waiting-seats {
-  display: flex;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   justify-content: center;
   align-items: center;
-  gap: 55px;
-  margin: 40px 0;
+  gap: 12px;
+  margin: 26px 0;
 }
 .waiting-seats > div {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
-  min-width: 130px;
+  gap: 7px;
+  min-width: 0;
+  padding: 18px 8px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #fffef8;
 }
 .waiting-seats b {
   font-size: 14px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .waiting-seats small {
   color: #9baa8f;
@@ -1539,7 +1548,7 @@ dialog h2 {
   background: #567292;
   color: #fff;
 }
-.game[data-turn="opponent"] .opponent {
+.game[data-turn="opponent"] .opponent.is-current {
   background: #e7f1ff13;
   border-radius: 10px;
   outline: 2px solid #9bbbd8;
@@ -1743,7 +1752,7 @@ dialog h2 {
   .play-controls .button-row {
     gap: 8px;
   }
-  .game[data-turn="opponent"] .opponent {
+  .game[data-turn="opponent"] .opponent.is-current {
     outline-offset: 6px;
   }
 }
@@ -1858,5 +1867,140 @@ dialog h2 {
   }
   .rules-tabs button {
     font-size: 12px;
+  }
+}
+
+/* Friends share one lobby, then keep stable seats throughout the round. */
+.waiting .waiting-seat.is-ready {
+  border-color: #8cab56;
+  background: #eff6df;
+}
+.waiting .empty-seat {
+  border-style: dashed;
+  background: transparent;
+}
+.waiting .waiting-seat .seat-role,
+.waiting .waiting-seat > .muted {
+  font-size: 11px;
+  margin: 0;
+}
+.waiting .waiting-seat .ready-tag {
+  color: #436537;
+  font-weight: 700;
+}
+.lobby-actions {
+  margin: 16px 0 22px;
+}
+.lobby-actions .button-row {
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.lobby-status {
+  margin: 10px 0 0;
+  color: #526b4d;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.opponents {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.host-mark {
+  font-size: 9px;
+  color: #c9da95;
+  font-weight: 500;
+}
+.play-direction {
+  font-size: 11px;
+  white-space: nowrap;
+  color: #d0ddbd;
+}
+.opponent.is-eliminated {
+  opacity: 0.65;
+}
+.round-ready-list {
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+  display: grid;
+  gap: 5px;
+  font-size: 11px;
+}
+.round-ready-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.round-ready-list li > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.round-ready-list li > span:last-child {
+  white-space: nowrap;
+}
+.target-options {
+  display: grid;
+  gap: 8px;
+  margin: 18px 0;
+}
+.target-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 64px;
+  width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #bccda4;
+  border-radius: 12px;
+  background: #eff5e4;
+  color: var(--ink);
+  text-align: left;
+}
+.target-option:hover,
+.target-option:focus-visible {
+  background: #deedbd;
+  outline: 2px solid #5f7e3e;
+  outline-offset: 2px;
+}
+.target-option .avatar {
+  width: 34px;
+  height: 34px;
+  font-size: 16px;
+}
+.target-option > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+.target-option b,
+.target-option small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.target-option small {
+  margin-top: 3px;
+  color: #637556;
+}
+@media (max-width: 650px) {
+  .waiting {
+    margin-top: 30px;
+    padding: 0 16px;
+  }
+  .waiting h1 {
+    font-size: 36px;
+  }
+  .waiting .waiting-seats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  .waiting .waiting-seat {
+    min-width: 0;
+    padding: 14px 7px;
   }
 }

@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page } from "@playwright/test";
 
 test.use({
@@ -235,6 +236,7 @@ test("phone viewport resize preserves deal and card landing sounds while pause c
         (window as any).audioProbe.resizeArmed = true;
       });
     await b.getByRole("button", { name: "加入房间" }).tap();
+    await readyAndStart([a, b]);
     for (const page of [a, b]) {
       await expect
         .poll(() => page.evaluate(() => (window as any).audioProbe.resizeCount))

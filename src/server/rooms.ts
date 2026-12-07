@@ -1,7 +1,12 @@
 import { randomBytes } from "node:crypto";
-import { act, newGame, playable, type Game } from "./game.js";
+import { act, eliminatePlayer, newGame, playable, type Game } from "./game.js";
 import { DebugRecords } from "./debug-records.js";
-import { COLORS, RECONNECT_GRACE_MS } from "../shared/types.js";
+import {
+  COLORS,
+  MAX_PLAYERS,
+  MIN_PLAYERS,
+  RECONNECT_GRACE_MS,
+} from "../shared/types.js";
 import type {
   Card,
   DebugEntry,
@@ -15,6 +20,7 @@ interface Seat {
   name: string;
   deadline: number | null;
   rematch: boolean;
+  ready: boolean;
 }
 interface Room {
   id: string;
@@ -24,6 +30,8 @@ interface Room {
   revision: number;
   closed: boolean;
   round: number;
+  host: number;
+  roundNames: string[];
 }
 type Audit = Pick<
   DebugEntry,
@@ -42,12 +50,14 @@ export class Rooms {
     const id = randomBytes(9).toString("base64url");
     const r: Room = {
       id,
-      seats: [null, null],
+      seats: [],
       game: null,
       pausedBy: null,
       revision: 0,
       closed: false,
       round: 0,
+      host: 0,
+      roundNames: [],
     };
     this.rooms.set(id, r);
     return this.join(id, socket, name);
@@ -67,7 +77,7 @@ export class Rooms {
       const before = this.debugState(r);
       s.socket = socket;
       s.deadline = null;
-      if (!r.game && r.seats.every((s) => s?.socket)) this.startRound(r);
+      this.ensureHost(r);
       this.publish(
         r,
         before ? { kind: "reconnect", actor: old, before } : undefined,
@@ -75,17 +85,20 @@ export class Rooms {
       return { room: id, token: s.token };
     }
     if (r.closed || r.game) throw Error("房间已经开始或结束，不能加入。");
-    const p = r.seats.findIndex((s) => !s);
-    if (p < 0) throw Error("房间已有两位玩家。");
+    let p = r.seats.findIndex((s) => !s);
+    if (p < 0) p = r.seats.length;
+    if (p >= MAX_PLAYERS) throw Error("房间已有 6 位玩家。");
     const s: Seat = {
       token: randomBytes(24).toString("base64url"),
       socket,
       name: name.trim().slice(0, 16) || `玩家 ${p + 1}`,
       deadline: null,
       rematch: false,
+      ready: false,
     };
     r.seats[p] = s;
-    if (r.seats.every((s) => s?.socket)) this.startRound(r);
+    this.resetReady(r);
+    this.ensureHost(r);
     this.publish(r);
     return { room: id, token: s.token };
   }
@@ -107,7 +120,16 @@ export class Rooms {
       requestedRevision: revision,
     };
     try {
-      if (revision !== r.revision) throw Error("状态已更新，请重新操作。");
+      // Readiness only sets this seat's flag, so concurrent ready clicks may
+      // share a revision. Starting and playing still require the latest state.
+      const readiness = action.type === "ready" || action.type === "rematch";
+      if (
+        !Number.isSafeInteger(revision) ||
+        revision < 0 ||
+        revision > r.revision ||
+        (!readiness && revision !== r.revision)
+      )
+        throw Error("状态已更新，请重新操作。");
       if (r.closed) throw Error("有玩家已离开，请创建新房间。");
       if (
         action.type === "play" &&
@@ -122,32 +144,47 @@ export class Rooms {
         !COLORS.includes(action.color)
       )
         throw Error("请选择有效颜色。");
-      if (action.type === "rematch") {
-        if (!r.game || r.game.winner === null) throw Error("本局还未结束。");
-        if (r.seats.some((s) => !s?.socket))
-          throw Error("等待对手重连后再来一局。");
-        r.seats[p]!.rematch = true;
-        if (r.seats.every((s) => s?.rematch && s.socket)) {
-          // The final vote belongs to the old round, before the new deal replaces it.
-          this.record(r, audit, true, undefined, r.revision + 1);
-          r.round++;
-          r.pausedBy = null;
-          r.seats.forEach((s) => {
-            s!.rematch = false;
-          });
-          this.startRound(r);
-          this.publish(r);
-          return;
-        }
+      if (
+        "target" in action &&
+        action.target !== undefined &&
+        (!Number.isInteger(action.target) ||
+          action.target < 0 ||
+          action.target >= r.seats.length)
+      )
+        throw Error("请选择有效玩家。");
+      if (action.type === "ready" || action.type === "rematch") {
+        if (r.game && r.game.winner === null) throw Error("本局还未结束。");
+        if (action.type === "ready" && typeof action.ready !== "boolean")
+          throw Error("无效准备状态。");
+        const ready = action.type === "rematch" || action.ready;
+        r.seats[p]!.ready = ready;
+        r.seats[p]!.rematch = ready;
+      } else if (action.type === "start") {
+        if (r.host !== p) throw Error("只有房主可以开始游戏。");
+        if (!this.canStart(r))
+          throw Error("至少需要 2 位玩家，所有玩家在线并准备后才能开始。");
+        // Record the old round before seat compaction changes player indices.
+        this.record(r, audit, true, undefined, r.revision + 1);
+        if (r.game) r.round++;
+        const host = r.seats[r.host];
+        r.seats = r.seats.filter((seat): seat is Seat => seat !== null);
+        r.host = r.seats.indexOf(host);
+        this.resetReady(r);
+        r.pausedBy = null;
+        this.startRound(r);
+        this.publish(r);
+        return;
       } else {
         if (!r.game || r.game.winner !== null) throw Error("当前不在对局中。");
+        if (r.game.eliminated[p])
+          throw Error("你已淘汰，可以观战并等待下一局。");
         if (action.type === "pause") {
           if (r.pausedBy === null) r.pausedBy = p;
         } else if (action.type === "resume") {
           if (r.pausedBy !== p) throw Error("请等待发起暂停的玩家继续。");
           r.pausedBy = null;
         } else {
-          if (r.pausedBy !== null || r.seats.some((s) => !s?.socket))
+          if (r.pausedBy !== null || this.disconnected(r))
             throw Error("游戏已暂停。");
           act(r.game, p, action);
         }
@@ -169,6 +206,9 @@ export class Rooms {
       const before = this.debugState(r);
       r.seats[p]!.socket = null;
       r.seats[p]!.deadline = this.now() + this.grace;
+      r.seats[p]!.ready = false;
+      r.seats[p]!.rematch = false;
+      this.ensureHost(r);
       this.publish(
         r,
         before ? { kind: "disconnect", actor: p, before } : undefined,
@@ -177,19 +217,16 @@ export class Rooms {
   }
   leave(socket: string) {
     const { r, p } = this.find(socket);
-    this.remove(r, p, "对手离开了房间，本局结束。", "leave");
+    this.remove(r, p, `玩家 ${p + 1} 离开了房间。`, "leave");
   }
   private remove(r: Room, p: number, reason: string, kind: "leave" | "expire") {
     const before = this.debugState(r);
     r.seats[p] = null;
-    if (r.game) {
-      if (r.game.winner === null) {
-        r.game.winner = 1 - p;
-        r.game.reason = reason;
-      }
-      r.closed = true;
-      r.pausedBy = null;
-    }
+    if (r.game && r.game.winner === null) eliminatePlayer(r.game, p, reason);
+    if (r.pausedBy === p || r.game?.winner !== null) r.pausedBy = null;
+    if (r.game) r.closed = r.seats.filter(Boolean).length < MIN_PLAYERS;
+    this.resetReady(r);
+    this.ensureHost(r);
     if (r.seats.every((s) => !s)) {
       if (before)
         this.record(
@@ -207,14 +244,14 @@ export class Rooms {
   }
   expire() {
     for (const r of this.rooms.values())
-      for (let p = 0; p < 2; p++) {
+      for (let p = 0; p < r.seats.length; p++) {
         const s = r.seats[p];
         if (
           s?.deadline !== null &&
           s?.deadline !== undefined &&
           s.deadline <= this.now()
         )
-          this.remove(r, p, "对手断线超过 5 分钟，本局结束。", "expire");
+          this.remove(r, p, `玩家 ${p + 1} 断线超过 5 分钟。`, "expire");
       }
   }
   view(r: Room, p: number): View {
@@ -223,7 +260,8 @@ export class Rooms {
         !!g &&
         g.winner === null &&
         r.pausedBy === null &&
-        r.seats.every((s) => s?.socket);
+        !g.eliminated[p] &&
+        !this.disconnected(r);
     return {
       debugRounds: this.debug.summaries(r.id),
       roundId: g?.roundId ?? null,
@@ -232,12 +270,24 @@ export class Rooms {
       room: r.id,
       revision: r.revision,
       me: p,
+      host: r.host,
+      capacity: MAX_PLAYERS,
+      canStart: this.canStart(r),
+      direction: g?.direction ?? 1,
+      catchTargets: active
+        ? g!.vulnerable.flatMap((vulnerable, i) =>
+            vulnerable && i !== p && !g!.eliminated[i] ? [i] : [],
+          )
+        : [],
       players: r.seats.map((s, i) => ({
-        name: s?.name ?? "等待玩家",
+        name: s?.name ?? r.roundNames[i] ?? "空位",
         connected: !!s?.socket,
         count: g?.hands[i]?.length ?? 0,
         deadline: s?.deadline ?? null,
         rematch: s?.rematch ?? false,
+        ready: s?.ready ?? false,
+        occupied: !!s,
+        eliminated: g?.eliminated[i] ?? false,
       })),
       phase: !g ? "waiting" : g.winner !== null ? "finished" : "playing",
       hand: g?.hands[p] ?? [],
@@ -250,15 +300,19 @@ export class Rooms {
           : [],
       penalty: g?.penalty ?? 0,
       lastPenalty: g?.lastPenalty ?? 0,
-      challenge: !!g?.challenge && g.turn === p,
-      roulette: !!g?.roulette && g.turn === p,
+      challenge: active && !!g?.challenge && g.turn === p,
+      roulette: active && !!g?.roulette && g.turn === p,
       winner: g?.winner ?? null,
       reason: g?.reason ?? "",
       pausedBy: r.pausedBy,
-      disconnected: r.seats.some((s) => !!s && !s.socket),
+      disconnected: this.disconnected(r),
       log: g?.log ?? [],
-      canCatch: !!g?.vulnerable[1 - p],
-      unoNeeded: !!g?.vulnerable[p],
+      canCatch:
+        active &&
+        g!.vulnerable.some(
+          (vulnerable, i) => vulnerable && i !== p && !g!.eliminated[i],
+        ),
+      unoNeeded: active && !!g?.vulnerable[p],
       closed: r.closed,
     };
   }
@@ -273,14 +327,49 @@ export class Rooms {
       selected === r.game?.roundId ? this.debugState(r)! : undefined,
     );
   }
+  private resetReady(r: Room) {
+    for (const seat of r.seats)
+      if (seat) {
+        seat.ready = false;
+        seat.rematch = false;
+      }
+  }
+  private ensureHost(r: Room) {
+    if (r.seats[r.host]?.socket) return;
+    const online = r.seats.findIndex((seat) => !!seat?.socket);
+    r.host = online >= 0 ? online : r.seats.findIndex((seat) => !!seat);
+  }
+  private canStart(r: Room) {
+    const players = r.seats.filter((seat): seat is Seat => !!seat);
+    return (
+      !r.closed &&
+      (!r.game || r.game.winner !== null) &&
+      players.length >= MIN_PLAYERS &&
+      players.length <= MAX_PLAYERS &&
+      players.every((seat) => !!seat.socket && seat.ready)
+    );
+  }
+  private disconnected(r: Room) {
+    return r.seats.some(
+      (seat, i) =>
+        !!seat &&
+        !seat.socket &&
+        (!r.game || r.game.winner !== null || !r.game.eliminated[i]),
+    );
+  }
   private timestamp() {
     return new Date(this.now()).toISOString();
   }
   private startRound(r: Room) {
     let initialDeck: Card[] = [];
-    r.game = newGame(r.round % 2, (cards) => {
-      initialDeck = cards;
-    });
+    r.roundNames = r.seats.map((seat) => seat!.name);
+    r.game = newGame(
+      r.round % r.seats.length,
+      (cards) => {
+        initialDeck = cards;
+      },
+      r.seats.length,
+    );
     this.debug.start(
       r.id,
       r.round + 1,
@@ -299,6 +388,8 @@ export class Rooms {
       discard,
       color,
       turn,
+      direction,
+      eliminated,
       penalty,
       lastPenalty,
       challenge,
@@ -317,6 +408,8 @@ export class Rooms {
         discard,
         color,
         turn,
+        direction,
+        eliminated,
         penalty,
         lastPenalty,
         challenge,
@@ -329,8 +422,8 @@ export class Rooms {
       revision,
       pausedBy: r.pausedBy,
       closed: r.closed,
-      players: r.seats.map((s) => ({
-        name: s?.name ?? "等待玩家",
+      players: r.seats.map((s, i) => ({
+        name: s?.name ?? r.roundNames[i] ?? "空位",
         connected: !!s?.socket,
         deadline: s?.deadline ?? null,
         rematch: s?.rematch ?? false,
@@ -349,6 +442,15 @@ export class Rooms {
       COLORS.includes(action.color!)
     )
       safe.color = action.color;
+    if (
+      "target" in action &&
+      Number.isInteger(action.target) &&
+      action.target! >= 0 &&
+      action.target! < MAX_PLAYERS
+    )
+      safe.target = action.target;
+    if (action.type === "ready" && typeof action.ready === "boolean")
+      safe.ready = action.ready;
     return safe;
   }
   private record(

@@ -1,5 +1,12 @@
 import { colorNames, kindNames, type View } from "../shared/types";
 import { cardMarkup } from "./cards";
+import {
+  affectedTarget,
+  describeActivity,
+  playerName,
+  skippedPlayers,
+  swapTransfers,
+} from "./activity";
 export interface Feedback {
   title: string;
   detail: string;
@@ -7,68 +14,67 @@ export interface Feedback {
 }
 export function describeEvent(v: View): Feedback {
   const e = v.event;
+  if (!e && v.phase === "finished" && v.winner !== null)
+    return {
+      title: "本局结束",
+      detail: `${playerName(v, v.winner)}获胜。${v.reason}`,
+      tone: v.winner === v.me ? "success" : "normal",
+    };
   if (!e)
     return {
       title: "新一局，手牌已发好",
-      detail: "每人 7 张牌。准备好，再开始。",
+      detail: `每人 7 张牌。轮到 ${playerName(v, v.turn)} 出牌。`,
       tone: "normal",
     };
-  const actor = e.actor === v.me ? "你" : v.players[e.actor].name;
-  const target = v.turn === v.me ? "你" : v.players[v.turn].name;
-  let title = "",
-    detail = "",
-    tone: Feedback["tone"] = "normal";
+  const actor = playerName(v, e.actor);
+  const captured = v.activity?.find((entry) => entry.id === e.id) ?? {
+    id: e.id,
+    event: e,
+    color: v.color ?? "red",
+    turn: v.turn,
+    penalty: v.penalty,
+    roulette: v.roulette,
+    winner: v.winner,
+    reason: v.reason,
+  };
+  const description = describeActivity(captured, v);
+  let title = description.title;
+  let detail = description.detail;
+  let tone: Feedback["tone"] =
+    v.penalty || e.drawn.some((count) => count > 0) ? "attack" : "normal";
   if (e.card) {
-    const name =
+    const label =
       e.card.kind === "number" ? String(e.card.value) : kindNames[e.card.kind];
-    title = `${actor}打出了 ${e.card.color ? colorNames[e.card.color] + " " : ""}${name}`;
-    if (e.swapped) detail = "双方已交换全部手牌，先看看你的新牌。";
-    else if (e.discarded > 1) detail = `同色全弃：共打出 ${e.discarded} 张牌。`;
-    else if (v.penalty) {
-      detail = `罚抽累计 +${v.penalty}。${target}可以叠加${v.challenge ? "、质疑 +4" : ""}，或接受罚抽。`;
-      tone = "attack";
-    } else if (e.card.kind === "roulette") {
-      detail = `等待${target}选择轮盘颜色。`;
-      tone = "attack";
-    } else if (["skip", "reverse", "skipAll"].includes(e.card.kind))
-      detail = `跳过对手，${actor}再出一张。`;
-    else detail = `当前颜色：${v.color ? colorNames[v.color] : ""}。`;
+    title = `${actor}打出了 ${e.card.color ? colorNames[e.card.color] + " " : ""}${label}`;
   } else if (e.action === "challenge") {
     title = `${actor}质疑${e.challengeWon ? "成功" : "失败"}`;
-    const penalized = e.challengeWon ? 1 - e.actor : e.actor;
-    const who = penalized === v.me ? "你" : v.players[penalized].name;
+    const penalized = e.challengeWon ? affectedTarget(e, v) : e.actor;
+    const who = penalized === undefined ? "出牌者" : playerName(v, penalized);
+    const count = penalized === undefined ? 0 : (e.drawn[penalized] ?? 0);
     detail = e.challengeWon
-      ? `${who}承担全部累计罚抽，已抽 ${e.drawn[penalized]} 张；质疑者无需抽牌，罚抽已清零。${v.phase === "finished" ? "本局结束。" : "质疑者继续出牌。"}`
-      : `${who}罚抽 ${e.drawn[penalized]} 张，已包含额外 2 张，跳过回合。`;
+      ? `${who}承担全部累计罚抽，已抽 ${count} 张；质疑者无需抽牌，罚抽已清零。${v.phase === "finished" ? "本局结束。" : "质疑者继续出牌。"}`
+      : `${who}罚抽 ${count} 张，已包含额外 2 张，跳过回合。`;
+    if (e.eliminated?.length)
+      detail += `${e.eliminated.map((seat) => playerName(v, seat)).join("、")}达到 25 张手牌，已淘汰。`;
+    if (v.phase === "finished" && v.winner !== null)
+      detail += `${playerName(v, v.winner)}获胜。`;
     tone = e.challengeWon ? "success" : "attack";
-  } else if (e.action === "uno") {
-    title = `${actor}喊了 UNO！`;
-    detail = "只剩最后一张牌。";
+  } else if (
+    e.action === "uno" ||
+    e.action === "catch" ||
+    e.action === "roulette"
+  ) {
     tone = "attack";
-  } else if (e.action === "catch") {
-    title = `${actor}抓到了漏喊 UNO`;
-    detail = "对手罚抽 2 张。";
-    tone = "attack";
-  } else if (e.action === "roulette") {
-    title = `${actor}完成颜色轮盘`;
-    detail = `选定${v.color ? colorNames[v.color] : ""}，抽了 ${e.drawn[e.actor]} 张，跳过回合。`;
-    tone = "attack";
-  } else {
-    const n = e.drawn[e.actor];
-    title = `${actor}抽了 ${n} 张牌`;
-    detail =
-      v.turn === e.actor
-        ? "抽到了可出的牌，请继续出牌。"
-        : "罚抽已结算，跳过本回合。";
   }
-  if (e.declaredUno && e.action !== "uno") detail += " UNO！只剩一张牌。";
   if (v.phase === "finished") {
-    detail =
-      v.winner === v.me ? "你赢了！" + v.reason : "本局结束。" + v.reason;
     tone = v.winner === v.me ? "success" : "normal";
+    // A leave/timeout may finish the round without creating a new card event.
+    if (captured.winner !== v.winner && v.winner !== null)
+      detail = `${playerName(v, v.winner)}获胜。${v.reason}`;
   }
   return { title, detail, tone };
 }
+
 const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 const runs = new Set<MotionRun>();
 /** Every presentation owns its nodes, animations and timers, including cancellation. */
@@ -164,8 +170,28 @@ function anchor(
   y = Math.max(12, Math.min(innerHeight - height - 16, y));
   return new DOMRect(x, y, width, height);
 }
+function seatElement(player: number, v: View): HTMLElement | null {
+  if (player === v.me)
+    return (
+      document.querySelector<HTMLElement>(
+        `.hand-heading[data-player="${player}"]`,
+      ) ?? document.querySelector<HTMLElement>(".hand-heading")
+    );
+  return (
+    document.querySelector<HTMLElement>(`.opponent[data-player="${player}"]`) ??
+    // Older two-player test fixtures have one unlabelled opponent anchor.
+    (v.players.length === 2
+      ? document.querySelector<HTMLElement>(".opponent")
+      : null)
+  );
+}
 function seat(player: number, v: View) {
-  return anchor(raw(player === v.me ? ".hand-heading" : ".opponent .avatar"));
+  const element = seatElement(player, v);
+  return anchor(
+    (
+      element?.querySelector<HTMLElement>(".avatar") ?? element
+    )?.getBoundingClientRect(),
+  );
 }
 const backMarkup = "<b>UNO</b><small>NO MERCY</small>";
 function faceNode(card: NonNullable<View["top"]>) {
@@ -320,7 +346,7 @@ export async function transition(
     e = next.event;
   try {
     if (!e || run.aborted) return;
-    const actor = e.actor === next.me ? "你" : next.players[e.actor].name;
+    const actor = playerName(next, e.actor);
     if (e.card) {
       const source =
         e.actor === next.me
@@ -366,48 +392,65 @@ export async function transition(
       label?.remove();
     }
     if (run.aborted) return;
-    const skip =
+    const turnEffect =
       e.card &&
-      ["skip", "reverse", "skipAll"].includes(e.card.kind) &&
+      ["skip", "reverse", "skipAll", "wild4"].includes(e.card.kind) &&
       next.phase !== "finished";
-    if (e.swapped) {
+    if (e.swapped && next.phase !== "finished") {
       hooks.effect?.();
+      const transfers = swapTransfers(e, next);
+      const passing = e.card?.value === 0 && transfers.length > 2;
       effect(
         run,
         "swap",
-        "交换全部手牌",
-        "双方手牌对调，换手完成后再继续。",
+        passing ? "全员传递手牌" : "交换全部手牌",
+        describeEvent(next).detail,
         "⇄",
       );
       await Promise.all([
-        fly(run, seat(0, next), seat(1, next), undefined, 0, -38),
-        fly(run, seat(1, next), seat(0, next), undefined, 0, 38),
+        ...transfers.map((transfer, index) =>
+          fly(
+            run,
+            seat(transfer.from, next),
+            seat(transfer.to, next),
+            undefined,
+            Math.min(index, 3) * 25,
+            index % 2 ? 38 : -38,
+          ),
+        ),
         run.wait(650),
       ]);
-    } else if (skip) {
+    } else if (turnEffect) {
       hooks.effect?.();
+      const reversed =
+        e.card?.kind === "wild4" ||
+        (e.card?.kind === "reverse" && next.turn !== e.actor);
+      const skipped = reversed ? [] : skippedPlayers(e, next);
       effect(
         run,
-        "skip",
-        e.actor === next.me ? "对手被跳过" : "你被跳过",
-        e.actor === next.me
-          ? "还是你的回合，再出一张！"
-          : `${actor}继续出牌，请等待。`,
-        "⊘",
+        reversed ? "reverse" : "skip",
+        reversed
+          ? "出牌方向已反转"
+          : `${skipped.map((seat) => playerName(next, seat)).join("、") || "下一位玩家"}被跳过`,
+        describeEvent(next).detail,
+        reversed ? "⇄" : "⊘",
       );
-      const target = document.querySelector<HTMLElement>(
-        e.actor === next.me ? ".opponent" : ".hand-heading",
+      await Promise.all(
+        skipped.map((player) => {
+          const target = seatElement(player, next);
+          return target
+            ? run.animate(
+                target,
+                [
+                  { filter: "brightness(1)" },
+                  { filter: "brightness(.55)" },
+                  { filter: "brightness(1)" },
+                ],
+                400,
+              )
+            : Promise.resolve();
+        }),
       );
-      if (target)
-        await run.animate(
-          target,
-          [
-            { filter: "brightness(1)" },
-            { filter: "brightness(.55)" },
-            { filter: "brightness(1)" },
-          ],
-          400,
-        );
       await run.wait(reduced() ? 650 : 300);
     } else if (e.discarded > 1) {
       hooks.effect?.();
@@ -430,7 +473,7 @@ export async function transition(
     }
     if (run.aborted) return;
     const draws: Promise<void>[] = [];
-    for (let p = 0; p < 2; p++)
+    for (let p = 0; p < next.players.length; p++)
       if (e.drawn[p] > 0) {
         // The challenge caption already explains its penalty. Keep that result
         // readable while cards move instead of covering it with a second badge.
@@ -438,8 +481,10 @@ export async function transition(
           effect(
             run,
             "draw",
-            `${p === next.me ? "你" : next.players[p].name}抽 ${e.drawn[p]} 张`,
-            "新牌即将加入手牌。",
+            `${playerName(next, p)}抽 ${e.drawn[p]} 张`,
+            next.players[p].eliminated
+              ? "手牌达到 25 张，已淘汰。"
+              : "新牌即将加入手牌。",
             "+",
           );
         for (let i = 0; i < Math.min(e.drawn[p], 5); i++)
@@ -455,7 +500,7 @@ export async function transition(
       }
     if (draws.length || e.drawn.some((n) => n > 0))
       await Promise.all([...draws, run.wait(650)]);
-    else if (!e.swapped && !skip) await run.wait(e.card ? 180 : 550);
+    else if (!e.swapped && !turnEffect) await run.wait(e.card ? 180 : 550);
   } finally {
     run.finish();
   }

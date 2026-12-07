@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import { test, expect, type Page } from "@playwright/test";
 import { build } from "esbuild";
 async function move(page: Page) {
@@ -46,10 +47,11 @@ test("turn banner and disabled styles stay clear; real sound cues and persistent
   await expect(a).toHaveURL(/room=/);
   await b.goto(a.url());
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   await expect(a.locator(".game")).toHaveAttribute("data-turn", "mine");
   await expect(b.locator(".game")).toHaveAttribute("data-turn", "opponent");
   await expect(a.locator(".turn-banner b")).toHaveText("轮到你出牌");
-  await expect(b.locator(".turn-banner b")).toContainText("对方回合");
+  await expect(b.locator(".turn-banner b")).toContainText("回合");
   await expect(b.locator(".hand .card:enabled")).toHaveCount(0);
   await expect(b.locator("#draw")).toBeDisabled();
   const disabled = await b
@@ -161,6 +163,7 @@ test("mobile game has visible turn cue, sound control and no overflow", async ({
   await expect(a).toHaveURL(/room=/);
   await b.goto(a.url());
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   await expect(a.locator(".turn-banner")).toBeVisible();
   await expect(a.locator("#toggle-sound")).toBeVisible();
   expect(

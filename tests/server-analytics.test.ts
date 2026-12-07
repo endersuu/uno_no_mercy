@@ -233,6 +233,18 @@ test("only active play is counted, with one event per round and UTC day despite 
     { closed: true },
     { pausedBy: 0 },
     { roundId: null },
+    {
+      players: [
+        {
+          name: "Spectator",
+          connected: true,
+          count: 25,
+          deadline: null,
+          rematch: false,
+          eliminated: true,
+        },
+      ],
+    },
   ])
     c.analytics.observeState("s", state(overrides));
   assert.equal(
@@ -272,6 +284,20 @@ test("real room broadcasts count both players at game start and keep reconnects 
     0,
   );
   rooms.join(created.room, "b", "private-bob");
+  const update = (
+    socket: string,
+    action: import("../src/shared/types.js").RoomAction,
+  ) => {
+    const { r } = rooms.find(socket);
+    rooms.update(socket, r.revision, action);
+  };
+  assert.equal(
+    c.logs().filter((log) => log.event === "player_active").length,
+    0,
+  );
+  update("a", { type: "ready", ready: true });
+  update("b", { type: "ready", ready: true });
+  update("a", { type: "start" });
   const initial = c.logs().filter((log) => log.event === "player_active");
   assert.equal(initial.length, 2);
   assert.equal(new Set(initial.map((log) => log.device_id)).size, 2);

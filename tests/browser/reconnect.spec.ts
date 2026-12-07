@@ -1,3 +1,4 @@
+import { readyAndStart } from "./lobby";
 import {
   test,
   expect,
@@ -55,6 +56,7 @@ async function pair(browser: Browser) {
   await b.goto(a.url());
   await b.locator("#name").fill("Bob");
   await b.getByRole("button", { name: "加入房间" }).click();
+  await readyAndStart([a, b]);
   for (const page of [a, b]) {
     await expect(page.locator(".hand .card")).toHaveCount(7);
     await expect(page.locator("#app")).toHaveAttribute(

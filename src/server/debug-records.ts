@@ -51,9 +51,9 @@ export class DebugRecords {
       initialDeck,
       initialDeckTop: "last",
       server: {
-        appVersion: process.env.npm_package_version ?? "0.8.2",
+        appVersion: process.env.npm_package_version ?? "0.9.0",
         commit: process.env.RENDER_GIT_COMMIT ?? null,
-        rulesVersion: "no-mercy-house-stack-challenge-v2",
+        rulesVersion: "no-mercy-multiplayer-house-v3",
       },
     };
     const first: DebugEntry = {
