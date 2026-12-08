@@ -1,3 +1,4 @@
+import { GameError, failureReply } from "./messages.js";
 import express from "express";
 import {
   createServer,
@@ -38,12 +39,12 @@ const app = express(),
     allowRequest(req, done) {
       const ip = identify(req);
       if (!guard.take("handshake", ip)) {
-        done("连接太频繁，请稍后再试。", false);
+        done("server.error.connectionRateLimited", false);
         return;
       }
       const release = guard.acquire(ip);
       if (!release) {
-        done("服务器连接已满，请稍后再试。", false);
+        done("server.error.connectionsFull", false);
         return;
       }
       // Failed/incomplete handshakes must not permanently consume capacity.
@@ -166,23 +167,41 @@ io.on("connection", (socket) => {
         windowStart = now;
         count = 0;
       }
-      if (++count > 80) throw Error("操作太频繁，请稍后再试。");
-      if (!data || typeof data !== "object") throw Error("无效请求。");
+      if (++count > 80)
+        throw new GameError(
+          "server.error.rateLimited",
+          "操作太频繁，请稍后再试。",
+        );
+      if (!data || typeof data !== "object")
+        throw new GameError("server.error.invalidRequest", "无效请求。");
       const d = data as Record<string, unknown>;
       if (d.type === "create" || d.type === "join") {
         try {
           rooms.find(socket.id);
-          throw Error("请先离开当前房间。");
+          throw new GameError(
+            "server.error.leaveCurrentRoom",
+            "请先离开当前房间。",
+          );
         } catch (e) {
-          if ((e as Error).message !== "请先加入房间。") throw e;
+          if (
+            !(e instanceof GameError) ||
+            e.localizedMessage.key !== "server.error.notSeated"
+          )
+            throw e;
         }
         if (d.type === "create" && now - last < 3000)
-          throw Error("请稍后再创建房间。");
+          throw new GameError(
+            "server.error.createCooldown",
+            "请稍后再创建房间。",
+          );
         if (typeof d.name !== "string" || d.name.length > 64)
-          throw Error("请输入昵称。");
+          throw new GameError("server.error.nicknameRequired", "请输入昵称。");
         if (d.type === "create") {
           if (!guard.take("create", ip))
-            throw Error("创建房间太频繁，请稍后再试。");
+            throw new GameError(
+              "server.error.createRateLimited",
+              "创建房间太频繁，请稍后再试。",
+            );
           last = now;
           const result = rooms.create(socket.id, d.name);
           analytics.roomEntered(socket.id, result.room);
@@ -194,7 +213,10 @@ io.on("connection", (socket) => {
             (d.token !== undefined &&
               (typeof d.token !== "string" || d.token.length > 64))
           )
-            throw Error("无效房间链接。");
+            throw new GameError(
+              "server.error.invalidRoomLink",
+              "无效房间链接。",
+            );
           const result = rooms.join(
             d.room,
             socket.id,
@@ -218,7 +240,10 @@ io.on("connection", (socket) => {
           d.roundId !== undefined &&
           (typeof d.roundId !== "string" || d.roundId.length > 64)
         )
-          throw Error("无效对局记录。");
+          throw new GameError(
+            "server.error.invalidDebugRound",
+            "无效对局记录。",
+          );
         ack({
           ok: true,
           snapshot: rooms.debugSnapshot(
@@ -234,7 +259,7 @@ io.on("connection", (socket) => {
         !d.action ||
         typeof d.action !== "object"
       )
-        throw Error("无效操作。");
+        throw new GameError("server.error.invalidAction", "无效操作。");
       const a = d.action as Record<string, unknown>;
       if (
         typeof a.type !== "string" ||
@@ -252,7 +277,7 @@ io.on("connection", (socket) => {
           "start",
         ].includes(a.type)
       )
-        throw Error("无效操作。");
+        throw new GameError("server.error.invalidAction", "无效操作。");
       // Remember the live round before a successful move can finish it. This
       // also counts a final move just after UTC midnight in that day's audience.
       const { r } = rooms.find(socket.id);
@@ -265,7 +290,7 @@ io.on("connection", (socket) => {
           analytics.observeState(id, before);
       ack({ ok: true });
     } catch (e) {
-      ack({ ok: false, error: e instanceof Error ? e.message : "请求失败。" });
+      ack(failureReply(e));
     }
   });
   socket.on("disconnect", (reason) => {

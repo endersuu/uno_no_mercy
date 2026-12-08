@@ -300,8 +300,8 @@ test("hand entrance never hides or collapses cards while it is staggered", async
 test("both new seats see the opening flip; refreshing the same seat does not replay it", async ({
   browser,
 }) => {
-  const ca = await browser.newContext(),
-    cb = await browser.newContext();
+  const ca = await browser.newContext({ locale: "zh-CN" }),
+    cb = await browser.newContext({ locale: "zh-CN" });
   for (const context of [ca, cb])
     await context.addInitScript(() => {
       (window as any).sawOpening = false;

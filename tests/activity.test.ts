@@ -1,7 +1,13 @@
-import { test } from "node:test";
+import { beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { activityMarkup, describeActivity } from "../src/client/activity.js";
 import { describeEvent } from "../src/client/motion.js";
+import { cardLabel, cardMarkup } from "../src/client/cards.js";
+import { setLanguagePreference } from "../src/client/i18n.js";
+
+beforeEach(async () => {
+  await setLanguagePreference("zh-CN");
+});
 import type {
   ActivityEntry,
   Card,
@@ -495,4 +501,140 @@ test("live feedback identifies later seats and a leave winner even if the last c
   );
   assert.match(beforeFirstPlay.detail, /Diego获胜/);
   assert.equal(beforeFirstPlay.title, "本局结束");
+});
+
+test("the same public event is translated per viewer without changing its state", async () => {
+  const drawn = entry(
+    event({
+      actor: 2,
+      action: "draw",
+      drawn: [0, 0, 1, 0, 0, 0],
+      discarded: 0,
+    }),
+    { turn: 2 },
+  );
+  const original = structuredClone(drawn);
+  await setLanguagePreference("en");
+  const english = describeActivity(drawn, multiplayer);
+  assert.equal(english.title, "Carol drew 1 card");
+  assert.match(english.detail, /playable card/);
+  const plural = describeActivity(
+    { ...drawn, event: { ...drawn.event!, drawn: [0, 0, 3, 0, 0, 0] } },
+    multiplayer,
+  );
+  assert.equal(plural.title, "Carol drew 3 cards");
+  await setLanguagePreference("ja");
+  const japanese = describeActivity(drawn, multiplayer);
+  assert.equal(japanese.title, "Carolが1枚引きました");
+  assert.match(japanese.detail, /出せるカード/);
+  await setLanguagePreference("zh-CN");
+  assert.equal(describeActivity(drawn, multiplayer).title, "Carol 抽了 1 张牌");
+  assert.deepEqual(drawn, original);
+});
+
+test("card faces keep universal symbols while labels and accessible names change language", async () => {
+  const skip = card("skip");
+  await setLanguagePreference("en");
+  const english = cardMarkup(skip, true, true, true);
+  assert.match(english, /aria-label="Red Skip"/);
+  assert.match(english, /title="Red Skip"/);
+  assert.match(english, /uno-action-label">Skip/);
+  assert.match(english, /new-card-tag">New/);
+  assert.match(english, /⊘/);
+  assert.equal(cardLabel(card("wild4")), "Wild Reverse +4");
+  await setLanguagePreference("ja");
+  const japanese = cardMarkup(skip, true, true, true);
+  assert.match(japanese, /aria-label="赤のスキップ"/);
+  assert.match(japanese, /uno-action-label">スキップ/);
+  assert.match(japanese, /⊘/);
+  assert.equal(cardLabel(card("wild4")), "ワイルドリバース +4");
+  for (const locale of ["zh-CN", "en", "ja"] as const) {
+    await setLanguagePreference(locale);
+    for (const kind of [
+      "number",
+      "skip",
+      "reverse",
+      "draw2",
+      "draw4",
+      "discardAll",
+      "skipAll",
+      "wild4",
+      "wild6",
+      "wild10",
+      "roulette",
+    ] as const) {
+      const html = cardMarkup(
+        card(kind, kind === "number" ? 7 : undefined),
+        true,
+        true,
+        true,
+      );
+      assert.doesNotMatch(
+        html,
+        /cards\.(?:kind|short|color|label|fresh)|undefined|\{\{/,
+      );
+    }
+  }
+});
+
+test("roulette reveal is translated from public card facts instead of parsing Chinese log text", async () => {
+  const roulette = entry(
+    event({
+      action: "roulette",
+      actor: 1,
+      drawn: [0, 2],
+      discarded: 0,
+      rouletteCards: [card("wild10"), card("number", 5)],
+    }),
+    { messages: ["轮盘公开翻牌：旧中文文字不应显示"], turn: 0 },
+  );
+  await setLanguagePreference("en");
+  const english = activityMarkup(view([roulette]));
+  assert.match(english, /Roulette cards revealed: Wild Draw 10 → Red 5/);
+  assert.doesNotMatch(english, /旧中文|轮盘公开翻牌/);
+  await setLanguagePreference("ja");
+  const japanese = activityMarkup(view([roulette]));
+  assert.match(
+    japanese,
+    /ルーレットで公開されたカード：ワイルドドロー10 → 赤の5/,
+  );
+  assert.doesNotMatch(japanese, /旧中文|轮盘公开翻牌/);
+});
+
+test("structured default names, result reasons and legacy logs use the viewer language", async () => {
+  const defaultPlayer = {
+    ...viewer.players[1],
+    name: "玩家 2",
+    nameMessage: { key: "server.player.default", params: { player: 2 } },
+  };
+  await setLanguagePreference("en");
+  const uno = describeActivity(entry(event({ actor: 1, action: "uno" })), {
+    ...viewer,
+    players: [viewer.players[0], defaultPlayer],
+  });
+  assert.equal(uno.title, "Player 2 called UNO!");
+  const finished = describeEvent(
+    view([], {
+      phase: "finished",
+      winner: 1,
+      reason: "旧中文结束原因",
+      reasonMessage: { key: "server.reason.lastStanding" },
+    }),
+  );
+  assert.match(finished.detail, /Bob won/);
+  assert.doesNotMatch(finished.detail, /旧中文|server\.reason/);
+  const logs = activityMarkup(
+    view([], {
+      log: ["新一局开始，每人 7 张牌。", "旧版未知中文"],
+      logMessages: [{ key: "server.log.newRound" }],
+    }),
+  );
+  assert.match(logs, /Earlier game record/);
+  assert.doesNotMatch(logs, /新一局|旧版未知中文|server\.log/);
+  // A user-selected nickname is not a translation key or an old placeholder.
+  const nickname = describeActivity(entry(event({ actor: 1, action: "uno" })), {
+    ...viewer,
+    players: [viewer.players[0], { ...viewer.players[1], name: "等待玩家" }],
+  });
+  assert.equal(nickname.title, "等待玩家 called UNO!");
 });

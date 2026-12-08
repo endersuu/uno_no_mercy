@@ -22,8 +22,8 @@ async function move(page: Page) {
 test("turn banner and disabled styles stay clear; real sound cues and persistent mute", async ({
   browser,
 }) => {
-  const ca = await browser.newContext(),
-    cb = await browser.newContext();
+  const ca = await browser.newContext({ locale: "zh-CN" }),
+    cb = await browser.newContext({ locale: "zh-CN" });
   for (const context of [ca, cb])
     await context.addInitScript(() => {
       (window as any).audioStarts = 0;
@@ -150,11 +150,12 @@ test("mobile game has visible turn cue, sound control and no overflow", async ({
   browser,
 }) => {
   const ca = await browser.newContext({
+    locale: "zh-CN",
       viewport: { width: 390, height: 844 },
       isMobile: true,
       hasTouch: true,
     }),
-    cb = await browser.newContext();
+    cb = await browser.newContext({ locale: "zh-CN" });
   const a = await ca.newPage(),
     b = await cb.newPage();
   await a.goto("/");

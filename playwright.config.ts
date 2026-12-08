@@ -9,6 +9,7 @@ export default defineConfig({
   forbidOnly: ci,
   reporter: ci ? [["line"], ["html", { open: "never" }]] : "list",
   use: {
+    locale: "zh-CN",
     baseURL: "http://127.0.0.1:3000",
     headless: true,
     launchOptions: {

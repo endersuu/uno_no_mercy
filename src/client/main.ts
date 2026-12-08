@@ -2,17 +2,25 @@ import { io } from "socket.io-client";
 import {
   COLORS,
   RECONNECT_GRACE_MS,
-  colorNames,
-  kindNames,
   type Card,
   type View,
   type Reply,
   type Action,
   type RoomAction,
+  type PlayerView,
 } from "../shared/types";
-import { rules, cardGuide } from "./rules";
+import { getRules, getCardGuide } from "./rules";
+import {
+  t,
+  getLocale,
+  getLanguagePreference,
+  setLanguagePreference,
+  colorName,
+  translateMessage,
+  type LanguagePreference,
+} from "./i18n";
 import { gameAudio } from "./audio";
-import { cardMarkup } from "./cards";
+import { cardMarkup, cardLabel } from "./cards";
 import { activityMarkup, describeActivity } from "./activity";
 import { collectAnalytics } from "./analytics";
 import "./style.css";
@@ -31,7 +39,7 @@ declare const __APP_VERSION__: string;
 declare const __BUILD_COMMIT__: string;
 // Direct esbuild fixtures do not use Vite's build-time metadata.
 const appVersion =
-  typeof __APP_VERSION__ === "string" ? `v${__APP_VERSION__}` : "开发版";
+  typeof __APP_VERSION__ === "string" ? `v${__APP_VERSION__}` : null;
 const buildCommit =
   typeof __BUILD_COMMIT__ === "string" ? __BUILD_COMMIT__ : "local";
 const app = document.querySelector<HTMLDivElement>("#app")!;
@@ -87,7 +95,7 @@ function retryRecovery(attempt: Recovery) {
     stoppedRecoveryRoom = attempt.room;
     cancelRecovery();
     applyImmediately(null);
-    toast("未能恢复席位，请关闭同一房间的其他页面后重新加入。");
+    toast(t("ui.recoveryFailed"));
     return;
   }
   attempt.timer = setTimeout(() => {
@@ -112,6 +120,8 @@ let feedback: Feedback | null = null;
 let freshCards = new Set<string>();
 let pendingAction: Action | null = null;
 let toastTimer: ReturnType<typeof setTimeout>;
+let renderedLanguage = "";
+let renderedPreference = "";
 function syncControls() {
   app.classList.toggle("is-pending", busy);
   app.dataset.animating = String(presenting);
@@ -128,12 +138,12 @@ function syncControls() {
   if (status && busy && pendingAction)
     status.textContent =
       pendingAction.type === "play"
-        ? "正在出牌，等待确认…"
+        ? t("ui.actionPlaying")
         : pendingAction.type === "draw"
-          ? "正在抽牌…"
+          ? t("ui.actionDrawing")
           : pendingAction.type === "challenge"
-            ? "正在核实 +4…"
-            : "正在确认操作…";
+            ? t("ui.actionChallenge")
+            : t("ui.actionPending");
   if (pendingAction?.type === "play")
     app
       .querySelector(`[data-card="${pendingAction.cardId}"]`)
@@ -148,7 +158,7 @@ function announce(message: Feedback) {
     box.querySelector("p")!.textContent = message.detail;
   }
   document.querySelector("#game-announcement")!.textContent =
-    `${message.title}。${message.detail}`;
+    `${message.title} ${message.detail}`;
 }
 function applyImmediately(
   v: View | null,
@@ -189,8 +199,8 @@ async function presentQueue() {
         roundOpening = true;
         state = next;
         feedback = {
-          title: "新一局 · 正在翻开首张牌",
-          detail: "首张牌只决定起始颜色，0 / 7 不触发换手。",
+          title: t("ui.openingTitle"),
+          detail: t("ui.openingDescription"),
           tone: "normal",
         };
         render(true);
@@ -277,6 +287,12 @@ function receive(v: View) {
   }
   void presentQueue();
 }
+const tx = (key: string, params?: Record<string, string | number>) =>
+  esc(t(key, params));
+const playerName = (player?: PlayerView) =>
+  player
+    ? translateMessage(player.nameMessage, player.name)
+    : t("ui.otherPlayer");
 const roomFromUrl = () => new URL(location.href).searchParams.get("room");
 const esc = (s: string) =>
   s.replace(
@@ -299,7 +315,7 @@ const set = (k: string, v: string) => {
   try {
     sessionStorage.setItem(k, v);
   } catch {
-    toast("浏览器无法保存重连凭证，请不要刷新页面。");
+    toast(t("ui.storageFailure"));
   }
 };
 function toast(message: string) {
@@ -311,7 +327,7 @@ function toast(message: string) {
 }
 async function command(data: object, recovering = false): Promise<Reply> {
   if (!socket.connected) {
-    toast("连接已断开，正在重连…");
+    toast(t("ui.networkOffline"));
     return { ok: false, error: "offline" };
   }
   busy = true;
@@ -320,11 +336,16 @@ async function command(data: object, recovering = false): Promise<Reply> {
     const r = (await socket
       .timeout(6000)
       .emitWithAck("command", data)) as Reply;
-    if (!r.ok && !(recovering && r.error === "这个席位已在另一个页面连接。"))
-      toast(r.error);
+    if (!r.ok && !(recovering && r.message?.key === "server.error.seatInUse"))
+      toast(
+        translateMessage(
+          r.message,
+          getLocale() === "zh-CN" ? r.error : t("ui.requestFailed"),
+        ),
+      );
     return r;
   } catch {
-    toast("请求未确认，正在同步房间状态…");
+    toast(t("ui.requestUnconfirmed"));
     socket.disconnect().connect();
     return { ok: false, error: "timeout" };
   } finally {
@@ -359,7 +380,9 @@ function syncDebugControls() {
   const select = app.querySelector<HTMLSelectElement>("#debug-round");
   if (button) {
     button.disabled = !online || exporting || !select?.value;
-    button.textContent = exporting ? "正在导出…" : "导出对局记录（JSON）";
+    button.textContent = exporting
+      ? t("ui.debugExporting")
+      : t("ui.debugExport");
     button.setAttribute("aria-busy", String(exporting));
   }
   if (select) select.disabled = exporting;
@@ -368,7 +391,7 @@ async function exportDebug() {
   const roundId = app.querySelector<HTMLSelectElement>("#debug-round")?.value;
   if (!state || !roundId || debugRequest) return;
   if (!socket.connected) {
-    toast("连接已断开，重连后可导出对局记录。");
+    toast(t("ui.debugOffline"));
     return;
   }
   const request = { room: state.room, roundId };
@@ -381,7 +404,12 @@ async function exportDebug() {
     })) as Reply;
     if (debugRequest !== request || state?.room !== request.room) return;
     if (!reply.ok) {
-      toast(reply.error);
+      toast(
+        translateMessage(
+          reply.message,
+          getLocale() === "zh-CN" ? reply.error : t("ui.requestFailed"),
+        ),
+      );
       return;
     }
     const snapshot = reply.snapshot;
@@ -390,7 +418,7 @@ async function exportDebug() {
       snapshot.room !== request.room ||
       snapshot.round.roundId !== request.roundId
     ) {
-      toast("未收到这一局的记录，请重试。");
+      toast(t("ui.debugMissing"));
       return;
     }
     const url = URL.createObjectURL(
@@ -413,14 +441,10 @@ async function exportDebug() {
         URL.revokeObjectURL(url);
       }, 60_000);
     }
-    toast(
-      snapshot.complete
-        ? "对局记录已导出，可将 JSON 文件用于排查。"
-        : "记录已导出，但部分记录缺失，文件中附有原因。",
-    );
+    toast(snapshot.complete ? t("ui.debugDone") : t("ui.debugPartial"));
   } catch {
     if (debugRequest === request && state?.room === request.room)
-      toast("导出未完成，请检查连接后重试。");
+      toast(t("ui.debugFailed"));
   } finally {
     if (debugRequest === request) {
       debugRequest = null;
@@ -435,59 +459,61 @@ function turnInfo(v: View) {
   if (recovery)
     return {
       mode: "paused",
-      title: "正在恢复连接…",
-      hint: "等待旧连接断开，正在自动恢复原来的席位。",
+      title: t("ui.turnReconnecting"),
+      hint: t("ui.turnReconnectHint"),
       icon: "Ⅱ",
     };
   if (v.phase === "finished")
     return {
       mode: "finished",
-      title: "本局已结束",
-      hint: "所有玩家准备后，由房主开始下一局。",
+      title: t("ui.roundFinished"),
+      hint: t("ui.nextRoundHint"),
       icon: "✓",
     };
   if (!online || v.disconnected || v.pausedBy !== null)
     return {
       mode: "paused",
-      title: "对局已暂停",
-      hint: v.disconnected ? "等待断线玩家重连。" : "恢复游戏后才能出牌。",
+      title: t("ui.gamePaused"),
+      hint: v.disconnected ? t("ui.disconnectedHint") : t("ui.pausedHint"),
       icon: "Ⅱ",
     };
   if (busy || presenting)
     return {
       mode: "resolving",
       title: roundOpening
-        ? "正在翻开第一张牌…"
+        ? t("ui.openingPending")
         : busy
-          ? "正在确认操作…"
-          : "正在结算这一手…",
-      hint: "请稍候，结算完成后会亮起可用操作。",
+          ? t("ui.actionPending")
+          : t("ui.resolvingMove"),
+      hint: t("ui.resolvingHint"),
       icon: "⋯",
     };
   if (v.players[v.me].eliminated)
     return {
       mode: "spectating",
-      title: "你已淘汰 · 正在观战",
-      hint: `轮到 ${v.players[v.turn]?.name ?? "其他玩家"}。本局结束后可以准备下一局。`,
+      title: t("ui.spectatingTitle"),
+      hint: t("ui.spectatingHint", { name: playerName(v.players[v.turn]) }),
       icon: "◉",
     };
   if (v.turn !== v.me)
     return {
       mode: "opponent",
-      title: `${v.players[v.turn]?.name ?? "其他玩家"}的回合 · 请等待`,
-      hint: "想好下一张，轮到你时可用操作会亮起。",
+      title: t("ui.otherTurn", { name: playerName(v.players[v.turn]) }),
+      hint: t("ui.otherTurnHint"),
       icon: "◷",
     };
   return {
     mode: "mine",
-    title: "轮到你出牌",
+    title: t("ui.yourTurnTitle"),
     hint: v.roulette
-      ? "请选择颜色，开始颜色轮盘。"
+      ? t("ui.rouletteHint")
       : v.penalty
-        ? `需要处理 +${v.penalty}：可以叠加${v.challenge ? "、质疑" : ""}，或接受罚抽。`
+        ? t(v.challenge ? "ui.penaltyChallengeHint" : "ui.penaltyHint", {
+            penalty: v.penalty,
+          })
         : v.playable.length
-          ? `你有 ${v.playable.length} 张牌可以出，点击亮起的牌。`
-          : "没有可出的牌，请点击亮起的「抽到可出的牌」。",
+          ? t("ui.playableHint", { count: v.playable.length })
+          : t("ui.noPlayableHint"),
     icon: "➜",
   };
 }
@@ -507,85 +533,108 @@ function updateTurnUI() {
   if (tag)
     tag.textContent =
       info.mode === "mine"
-        ? "轮到你"
+        ? t("ui.yourTurnShort")
         : info.mode === "opponent"
-          ? "等待回合"
+          ? t("ui.waitTurn")
           : info.mode === "spectating"
-            ? "已淘汰 · 观战"
+            ? t("ui.spectatingShort")
             : info.mode === "paused"
-              ? "已暂停"
+              ? t("ui.pausedShort")
               : info.mode === "finished"
-                ? "本局结束"
-                : "正在结算";
+                ? t("ui.finishedShort")
+                : t("ui.resolvingShort");
 }
 function soundLabel() {
   return !gameAudio.enabled
-    ? "♪ 音效 关"
+    ? t("ui.soundOff")
     : gameAudio.ready
-      ? "♪ 音效 开"
-      : "♪ 点此启用声音";
+      ? t("ui.soundOn")
+      : t("ui.soundEnable");
+}
+function soundButtonContent() {
+  return `<span class="sound-label">${esc(soundLabel())}</span><span class="sound-symbol" aria-hidden="true" data-enabled="${gameAudio.enabled}"></span>`;
 }
 function updateSoundButton() {
   const b = document.querySelector<HTMLButtonElement>("#toggle-sound");
   if (b) {
-    b.textContent = soundLabel();
+    b.innerHTML = soundButtonContent();
     b.setAttribute("aria-pressed", String(gameAudio.enabled));
     b.title = gameAudio.enabled
       ? gameAudio.ready
-        ? "音效已就绪；点击静音"
-        : "点击页面启用声音；也可在游戏规则中试听"
-      : "点击开启音效";
+        ? t("ui.soundMuteHint")
+        : t("ui.soundActivateHint")
+      : t("ui.soundUnmuteHint");
   }
 }
 
+function languageSelect(id = "language-select") {
+  const preference = getLanguagePreference();
+  return `<label class="language-control"><span class="sr-only">${tx("ui.language")}</span><select id="${id}" class="language-select" aria-label="${tx("ui.language")}">${[
+    ["auto", t("ui.languageAuto")],
+    ["zh-CN", "中文"],
+    ["en", "English"],
+    ["ja", "日本語"],
+  ]
+    .map(
+      ([value, label]) =>
+        `<option value="${value}" ${preference === value ? "selected" : ""}>${esc(label)}</option>`,
+    )
+    .join("")}</select></label>`;
+}
 function header() {
-  return `<header><a href="/" class="brand" id="brand"><span class="brand-mark">U<span>!</span></span><span class="brand-title">UNO<small>NO MERCY</small></span><span class="app-version" id="app-version" title="当前版本 ${esc(appVersion)} · ${esc(buildCommit)}" aria-label="当前版本 ${esc(appVersion)}，发布标识 ${esc(buildCommit)}"><span>${esc(appVersion)}</span><span>${esc(buildCommit)}</span></span></a><div class="header-actions"><span class="connection"><i class="${online ? "" : "off"}"></i>${online ? "已连接" : "连接中"}</span><button class="ghost compact sound-toggle" id="toggle-sound" aria-label="切换游戏音效" aria-pressed="${gameAudio.enabled}">${soundLabel()}</button><button class="ghost compact" id="open-rules">游戏规则 ↗</button>${state ? '<button class="ghost compact" id="leave-room">离开房间</button>' : ""}</div></header>`;
+  const version = appVersion ?? t("ui.development");
+  return `<header><a href="/" class="brand" id="brand"><span class="brand-mark">U<span>!</span></span><span class="brand-title">UNO<small>NO MERCY</small></span><span class="app-version" id="app-version" title="${tx("ui.version", { version, commit: buildCommit })}" aria-label="${tx("ui.versionLabel", { version, commit: buildCommit })}"><span>${esc(version)}</span><span>${esc(buildCommit)}</span></span></a><div class="header-actions"><span class="connection"><i class="${online ? "" : "off"}"></i>${tx(online ? "ui.connected" : "ui.connecting")}</span>${languageSelect()}<button class="ghost compact sound-toggle" id="toggle-sound" aria-label="${tx("ui.soundToggle")}" aria-pressed="${gameAudio.enabled}">${soundButtonContent()}</button><button class="ghost compact" id="open-rules">${tx("ui.rules")}</button>${state ? `<button class="ghost compact" id="leave-room">${tx("ui.leave")}</button>` : ""}</div></header>`;
 }
 function home() {
   const room = roomFromUrl();
-  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> 2–6 PLAYERS. ZERO MERCY.</span><h1>朋友局。<br><span>不留情。</span></h1><p class="intro-copy">一条链接，叫上朋友。<br>把好运留在手里，把 +10 送给对方。</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>2–6 人实时对战</span><span>无需登录</span><span>168 张 · No Mercy</span></div></section><section class="entry-panel"><span class="eyebrow">${room ? "YOU’RE INVITED" : "THE TABLE IS YOURS"}</span><h2>${room ? "有位朋友，在等你。" : "开一桌，叫上朋友。"}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${recovery ? "正在恢复原来的席位…等待旧连接断开，会自动重试。若同一房间还有其他页面，请先关闭。" : room ? "输入昵称，加入这场不留情的对决。" : "创建专属房间，把邀请链接发给 TA。"}</p><form id="entry"><label for="name">你的昵称 <span>可选</span></label><input id="name" name="name" maxlength="16" placeholder="今天怎么称呼你？" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${recovery ? "正在恢复席位…" : busy ? "正在进入…" : room ? "加入房间 →" : "创建房间 →"}</button></form><p class="small-note">为统计参与人数与来源，本地保存随机浏览器标识，并记录设备类型、语言、时区、网络地址及访问来源。</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>一桌最多 6 位朋友</b><p>私密房间，分享链接即可入座</p></div></div><div class="entry-detail"><span>02</span><div><b>准备好了，由房主开局</b><p>不记分，不排名，只管享受对局</p></div></div>${room ? '<button class="text-button" id="new-room">创建自己的房间 ↗</button>' : '<p class="small-note">准备好接下那张 +10 了吗？</p>'}</section></main><section class="quick-rules"><div><span>01 / STACK IT</span><h3>罚抽，可以加倍。</h3><p>+2 → +4 → +6，谁接不住谁抽。</p></div><div><span>02 / SWITCH IT</span><h3>一张 7，局势反转。</h3><p>交换全部手牌，好牌也留不住。</p></div><div><span>03 / NO MERCY</span><h3>25 张，就此出局。</h3><p>别让手里的牌变成一座山。</p></div></section>`;
+  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${tx(recovery ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${tx(recovery ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
+
 function occupiedPlayers(v: View) {
   return v.players
     .map((player, seat) => ({ ...player, seat }))
     .filter((player) => player.occupied ?? player.name !== "等待玩家");
 }
 function readyControls(v: View, finished = false) {
-  const players = occupiedPlayers(v);
-  const me = v.players[v.me];
-  const ready = me.ready ?? me.rematch;
-  const host = v.host ?? 0;
+  const players = occupiedPlayers(v),
+    me = v.players[v.me];
+  const ready = me.ready ?? me.rematch,
+    host = v.host ?? 0;
   const readyCount = players.filter((p) => p.ready ?? p.rematch).length;
   const canStart =
     v.canStart ??
     (players.length >= 2 &&
       players.every((p) => p.connected && (p.ready ?? p.rematch)));
   const unavailable = busy || !online || presenting || !!recovery;
-  return `<div class="lobby-actions">
-    <div class="button-row"><button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${ready ? "取消准备" : finished ? "准备下一局" : "准备"}</button>
-    ${v.me === host ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${finished ? "开始下一局 →" : "开始游戏 →"}</button>` : ""}</div>
-    <p class="lobby-status" role="status">已准备 ${readyCount} / ${players.length} 人 · ${players.length < 2 ? "至少 2 人才能开局" : !players.every((p) => p.connected) ? "等待离线玩家重连" : readyCount < players.length ? "等待所有玩家准备" : v.me === host ? "大家准备好了，点击开始" : `等待房主 ${esc(v.players[host]?.name ?? "")} 开始`}</p>
-  </div>`;
+  const status =
+    players.length < 2
+      ? t("ui.needTwo")
+      : !players.every((p) => p.connected)
+        ? t("ui.waitReconnect")
+        : readyCount < players.length
+          ? t("ui.waitReady")
+          : v.me === host
+            ? t("ui.everyoneReady")
+            : t("ui.waitHost", { name: playerName(v.players[host]) });
+  return `<div class="lobby-actions"><div class="button-row"><button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${tx(ready ? "ui.readyCancel" : finished ? "ui.readyNext" : "ui.ready")}</button>${v.me === host ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${tx(finished ? "ui.startNext" : "ui.startGame")}</button>` : ""}</div><p class="lobby-status" role="status">${tx("ui.readyCount", { ready: readyCount, count: players.length, status })}</p></div>`;
 }
 function waiting(v: View) {
-  const players = occupiedPlayers(v);
-  const capacity = v.capacity ?? 6;
-  return `<main class="waiting"><span class="eyebrow">ROOM / ${esc(v.room)}</span><h1>朋友到齐。<br><span>准备就开局。</span></h1>
-    <p class="muted">2–6 人朋友局 · 当前 ${players.length} / ${capacity} 人。所有人准备后，由房主开始。</p>
-    ${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}
-    <div class="waiting-seats" aria-label="房间座位">${Array.from(
-      { length: capacity },
-      (_, seat) => {
-        const p = v.players[seat];
-        const occupied = p && (p.occupied ?? p.name !== "等待玩家");
-        if (!occupied)
-          return `<div class="waiting-seat empty-seat"><span class="avatar empty">＋</span><b>空座位</b><span class="muted">邀请朋友入座</span></div>`;
-        const ready = p.ready ?? p.rematch;
-        return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(p.name[0] ?? "?")}</span><b title="${esc(p.name)}">${esc(p.name)}${seat === v.me ? " <small>你</small>" : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? "房主 · " : ""}${p.connected ? "在线" : "离线"}</span><span class="ready-tag">${ready ? "✓ 已准备" : "未准备"}</span></div>`;
-      },
-    ).join("")}</div>
-    ${readyControls(v)}
-    <div class="invite"><input aria-label="邀请链接" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">复制邀请链接 ↗</button></div><p class="small-note">断线席位保留 5 分钟 · 空房间自动销毁</p></main>`;
+  const players = occupiedPlayers(v),
+    capacity = v.capacity ?? 6;
+  return `<main class="waiting"><span class="eyebrow">${tx("ui.roomCode", { room: v.room })}</span><h1>${tx("ui.lobbyTitle")}<br><span>${tx("ui.lobbyTitleAccent")}</span></h1><p class="muted">${tx("ui.lobbyDescription", { count: players.length, capacity })}</p>${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}<div class="waiting-seats" aria-label="${tx("ui.roomSeats")}">${Array.from(
+    { length: capacity },
+    (_, seat) => {
+      const p = v.players[seat],
+        occupied = p && (p.occupied ?? p.name !== "等待玩家");
+      if (!occupied)
+        return `<div class="waiting-seat empty-seat"><span class="avatar empty">＋</span><b>${tx("ui.emptySeat")}</b><span class="muted">${tx("ui.inviteSeat")}</span></div>`;
+      const ready = p.ready ?? p.rematch,
+        name = playerName(p);
+      return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(name[0] ?? "?")}</span><b title="${esc(name)}">${esc(name)}${seat === v.me ? ` <small>${tx("ui.you")}</small>` : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? `${tx("ui.host")} · ` : ""}${tx(p.connected ? "ui.online" : "ui.offline")}</span><span class="ready-tag">${tx(ready ? "ui.readyDone" : "ui.notReady")}</span></div>`;
+    },
+  ).join(
+    "",
+  )}</div>${readyControls(v)}<div class="invite"><input aria-label="${tx("ui.inviteLink")}" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">${tx("ui.copyInvite")}</button></div><p class="small-note">${tx("ui.roomFootnote")}</p></main>`;
 }
 function debugControls(v: View) {
   const rounds = v.debugRounds ?? [];
@@ -595,15 +644,9 @@ function debugControls(v: View) {
     rounds.some((r) => r.roundId === debugSelection?.roundId)
       ? debugSelection.roundId
       : (v.roundId ?? rounds.at(-1)!.roundId);
-  return `<section class="debug-export" aria-label="对局调试记录"><div class="debug-export-controls"><label for="debug-round">对局记录</label><select id="debug-round">${rounds
-    .map(
-      (r) =>
-        `<option value="${esc(r.roundId)}" ${r.roundId === selected ? "selected" : ""}>第 ${r.round} 局 · ${r.finishedAt ? "已结束" : "进行中"}${r.complete ? "" : " · 记录不完整"}</option>`,
-    )
-    .join(
-      "",
-    )}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || debugRequest?.room === v.room ? "disabled" : ""}>${debugRequest?.room === v.room ? "正在导出…" : "导出对局记录（JSON）"}</button></div><p id="debug-export-note">点击导出全员手牌、牌堆和完整操作记录。请在离开房间前保存；服务器重启后记录会清除。</p></section>`;
+  return `<section class="debug-export" aria-label="${tx("ui.debugTitle")}"><div class="debug-export-controls"><label for="debug-round">${tx("ui.debugRounds")}</label><select id="debug-round">${rounds.map((r) => `<option value="${esc(r.roundId)}" ${r.roundId === selected ? "selected" : ""}>${tx("ui.debugRoundOption", { round: r.round, status: t(r.finishedAt ? "ui.debugFinished" : "ui.debugPlaying"), incomplete: r.complete ? "" : t("ui.debugIncomplete") })}</option>`).join("")}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || debugRequest?.room === v.room ? "disabled" : ""}>${tx(debugRequest?.room === v.room ? "ui.debugExporting" : "ui.debugExport")}</button></div><p id="debug-export-note">${tx("ui.debugExportNote")}</p></section>`;
 }
+
 function opponentSeats(v: View) {
   const ended = v.phase === "finished";
   const others = v.players
@@ -613,19 +656,18 @@ function opponentSeats(v: View) {
         p.seat !== v.me &&
         ((p.occupied ?? p.name !== "等待玩家") || p.eliminated),
     );
-  return `<div class="opponents" data-count="${others.length}" aria-label="其他玩家">${others
+  return `<div class="opponents" data-count="${others.length}" aria-label="${tx("ui.otherPlayers")}">${others
     .map((p) => {
       const current = !ended && !p.eliminated && v.turn === p.seat;
-      const status = p.eliminated
-        ? "已淘汰"
-        : current
-          ? "正在出牌"
-          : "等待回合";
-      return `<div class="opponent ${current ? "is-current" : ""} ${p.eliminated ? "is-eliminated" : ""}" data-player="${p.seat}" aria-label="${esc(p.name)}，${p.count} 张手牌，${status}">
-      <span class="avatar">${esc(p.name[0] ?? "?")}</span><div class="opponent-info"><b title="${esc(p.name)}">${esc(p.name)}${p.seat === v.host ? '<small class="host-mark"> 房主</small>' : ""}</b><span>${p.connected ? "在线" : "离线"} · ${p.count} 张${p.eliminated ? " · 已淘汰" : ""}</span></div>
-      <div class="back-cards" aria-hidden="true">${Array.from({ length: p.eliminated ? 0 : Math.min(p.count, 7) }, () => "<i>U!</i>").join("")}</div>
-      <span class="turn-pill ${current ? "current" : ""}">${ended ? ((p.ready ?? p.rematch) ? "已准备" : "未准备") : status}</span>
-    </div>`;
+      const status = t(
+          p.eliminated
+            ? "ui.eliminated"
+            : current
+              ? "ui.playingNow"
+              : "ui.waitTurn",
+        ),
+        name = playerName(p);
+      return `<div class="opponent ${current ? "is-current" : ""} ${p.eliminated ? "is-eliminated" : ""}" data-player="${p.seat}" aria-label="${tx("ui.seatLabel", { name, count: p.count, status })}"><span class="avatar">${esc(name[0] ?? "?")}</span><div class="opponent-info"><b title="${esc(name)}">${esc(name)}${p.seat === v.host ? `<small class="host-mark"> ${tx("ui.host")}</small>` : ""}</b><span class="opponent-summary" title="${tx("ui.seatCount", { status: t(p.connected ? "ui.online" : "ui.offline"), count: p.count })}${p.eliminated ? ` · ${tx("ui.eliminated")}` : ""}"><span class="opponent-count">${tx("ui.cardCountShort", { count: p.count })}</span><span class="opponent-connection"> · ${tx(p.connected ? "ui.online" : "ui.offline")}${p.eliminated ? ` · ${tx("ui.eliminated")}` : ""}</span></span></div><div class="back-cards" aria-hidden="true">${Array.from({ length: p.eliminated ? 0 : Math.min(p.count, 7) }, () => "<i>U!</i>").join("")}</div><span class="turn-pill ${current ? "current" : ""}">${ended ? tx((p.ready ?? p.rematch) ? "ui.readyDoneShort" : "ui.notReady") : esc(status)}</span></div>`;
     })
     .join("")}</div>`;
 }
@@ -637,42 +679,54 @@ function table(v: View) {
     canAct =
       !paused && !ended && !me.eliminated && !busy && !presenting && !recovery,
     showChallenge = myTurn && v.challenge && !ended;
-  const players = occupiedPlayers(v);
-  const playerCount = v.players.filter(
-    (p) => (p.occupied ?? p.name !== "等待玩家") || p.eliminated,
-  ).length;
-  const latestActivity = v.activity?.at(-1);
-  const latestDescription = latestActivity
-    ? describeActivity(latestActivity, v)
-    : null;
-  const latestCard = latestActivity?.event?.card;
-  const latestCardName = latestCard
-    ? `${latestCard.color ? colorNames[latestCard.color] : "万能"} ${latestCard.kind === "number" ? latestCard.value : kindNames[latestCard.kind]}`
-    : "";
+  const players = occupiedPlayers(v),
+    playerCount = v.players.filter(
+      (p) => (p.occupied ?? p.name !== "等待玩家") || p.eliminated,
+    ).length;
+  const latestActivity = v.activity?.at(-1),
+    latestDescription = latestActivity
+      ? describeActivity(latestActivity, v)
+      : null,
+    latestCard = latestActivity?.event?.card;
+  const latestCardName = latestCard ? cardLabel(latestCard) : "";
   const activitySummary = latestDescription
     ? `${latestDescription.title}${latestCardName ? ` ${latestCardName}` : ""} · ${latestDescription.detail}`
-    : (v.log.at(-1) ?? "");
-  const winnerName =
-    v.winner === null ? "" : (v.players[v.winner]?.name ?? "玩家");
+    : translateMessage(
+        v.logMessages?.at(-1),
+        getLocale() === "zh-CN" ? (v.log.at(-1) ?? "") : "",
+      );
+  const winnerName = v.winner === null ? "" : playerName(v.players[v.winner]);
+  const handHint = !canAct
+    ? ""
+    : myTurn
+      ? v.roulette
+        ? t("ui.handRouletteHint")
+        : v.penalty
+          ? t("ui.handPenaltyHint", { penalty: v.lastPenalty })
+          : t("ui.handPlayableHint")
+      : t("ui.handWaitingHint");
+  const tableStatus = ended
+    ? t("ui.finishedShort")
+    : paused
+      ? t("ui.tablePaused")
+      : presenting
+        ? t("ui.showingAction")
+        : me.eliminated
+          ? t("ui.spectatingNotice")
+          : myTurn
+            ? t("ui.yourTurnNotice")
+            : t("ui.waitPlayer", { name: playerName(v.players[v.turn]) });
   return `<main class="game ${playerCount > 2 ? "multiplayer" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turnInfo(v).mode}">
-    <div class="game-heading"><div><span class="eyebrow">THE FRIENDLY SHOWDOWN</span><h2>这一局，不留情。</h2></div><button class="ghost" id="pause">${ended || me.eliminated ? "查看规则" : "Ⅱ 暂停 / 看规则"}</button></div>
-    <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section>
-    <section class="table">${opponentSeats(v)}
-      <div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">CURRENT COLOR</span><b class="color-indicator ${v.color}">${v.color ? colorNames[v.color] : ""}</b><span class="play-direction" aria-label="出牌方向">${v.direction === -1 ? "↶ 逆时针" : "↷ 顺时针"}</span><span>${v.penalty ? `累计罚抽 <strong>+${v.penalty}</strong>` : "匹配颜色、数字或图案"}</span></div></div>
-      <div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>刚刚发生</span><b>${esc(feedback?.title ?? "手牌已发好")}</b><p>${esc(feedback?.detail ?? "每人 7 张，准备开始。")}</p></div>
-      <div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${ended ? "本局结束" : paused ? "Ⅱ 对局已暂停" : presenting ? "正在展示本次操作…" : me.eliminated ? "你已淘汰，正在观战。" : myTurn ? "轮到你了，出一张好牌。" : `等待 ${esc(v.players[v.turn]?.name ?? "其他玩家")} 出牌…`}</div>
-    </section>
-    <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${!online ? "网络已断开，正在尝试重连" : v.disconnected ? "有玩家断线，对局已暂停" : "规则时间，慢慢看。"}</b><p>${v.disconnected ? '<span id="countdown"></span> · 原标签页可重连' : v.pausedBy === v.me ? "你发起了暂停，准备好后继续。" : `${esc(v.players[v.pausedBy ?? -1]?.name ?? "其他玩家")}正在查看规则，请等待继续。`}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>继续游戏 →</button>` : ""}</section>` : ""}
-      ${ended ? `<section class="result"><div><span class="eyebrow">THAT’S A WRAP</span><h2>${v.winner === v.me ? "这局，你赢了！" : v.winner === null ? "本局结束" : `${esc(winnerName)} 赢了！`}</h2><p>${esc(v.reason)}</p></div><div class="result-next">${v.closed ? '<button class="primary" id="back-home">回到首页 →</button>' : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="下一局准备状态">${players.map((p) => `<li><span>${esc(p.name)}${p.seat === (v.host ?? 0) ? " · 房主" : ""}</span><span>${!p.connected ? "离线" : (p.ready ?? p.rematch) ? "✓ 已准备" : "未准备"}</span></li>`).join("")}</ul>`}</div></section>` : ""}
-    </div>
-    <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${me.eliminated ? "观战中" : "你的手牌"} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${!canAct ? "" : myTurn ? (v.roulette ? "选择轮盘颜色，然后抽到该颜色为止。" : v.penalty ? `叠加 +${v.lastPenalty} 或更大的罚抽牌，或接受罚抽。` : "亮起的牌可以打出。") : "想好下一张，轮到你就出。"}</p></div>
-      <div class="hand-actions">${canAct && v.canCatch ? '<button class="danger" id="catch">抓漏喊 UNO</button>' : ""}<button class="uno-button" id="uno" ${!canAct || me.count !== 1 ? "disabled" : ""}>UNO!</button></div><nav class="hand-navigation" aria-label="手牌翻页"><button class="ghost compact" id="hand-prev" aria-label="上一组手牌">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="下一组手牌">›</button><button class="ghost compact" id="hand-playable" hidden>查看可出牌</button></nav></div>
-      <div class="hand" role="group" aria-label="你的手牌"></div>
-      <div class="play-controls"><label class="check-label"><input id="auto-uno" type="checkbox" ${uno ? "checked" : ""} ${me.eliminated || ended ? "disabled" : ""}> 出牌时喊 UNO</label><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">质疑</strong><span class="penalty-outcome">成功：出牌者抽 ${v.penalty} 张</span><span class="penalty-outcome">失败：你抽 ${v.penalty + 2} 张</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>选择轮盘颜色 →</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">接受</strong><span class="penalty-outcome">你抽 ${v.penalty} 张</span>` : "抽到可出的牌 ↓"}</button>`}</div></div>
-    </section>
-    <details class="activity"><summary>本局动态 <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details>
-  </main>`;
+  <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div><button class="ghost" id="pause">${tx(ended || me.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
+  <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section>
+  <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
+  <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
+  ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
+  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}<button class="uno-button" id="uno" ${!canAct || me.count !== 1 ? "disabled" : ""}>UNO!</button></div><nav class="hand-navigation" aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
+  <div class="play-controls"><label class="check-label"><input id="auto-uno" type="checkbox" ${uno ? "checked" : ""} ${me.eliminated || ended ? "disabled" : ""}> ${tx("ui.autoUno")}</label><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
+  <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
 }
+
 function on(id: string, event: string, fn: (e: Event) => void) {
   document.getElementById(id)?.addEventListener(event, fn);
 }
@@ -680,6 +734,20 @@ function render(force = false) {
   if (presenting && !force) {
     syncControls();
     return;
+  }
+  const languageChanged = renderedLanguage !== getLocale();
+  if (languageChanged || renderedPreference !== getLanguagePreference()) {
+    renderedLanguage = getLocale();
+    renderedPreference = getLanguagePreference();
+    document.title = t("ui.appTitle");
+    renderDialogs();
+    if (state && state.phase !== "waiting") feedback = describeEvent(state);
+    if (languageChanged)
+      announcement.textContent =
+        state && state.phase !== "waiting" && feedback
+          ? `${feedback.title} ${feedback.detail}`
+          : "";
+    document.querySelector("#toast")?.classList.remove("show");
   }
   if (debugRequest && debugRequest.room !== state?.room) debugRequest = null;
   if (debugSelection && debugSelection.room !== state?.room)
@@ -704,7 +772,7 @@ function render(force = false) {
         ? waiting(state)
         : table(state)
       : home()) +
-    "<footer><span>UNO / NO MERCY</span><span>一场朋友间的较量。<small>非官方同人游戏 · 无需账号</small></span><span>MADE FOR FRIENDS ↗</span></footer>";
+    `<footer><span>UNO / NO MERCY</span><span>${tx("ui.footerTitle")}<small>${tx("ui.footerNote")}</small></span><span>${tx("ui.footerFriends")}</span></footer>`;
   if (draft !== undefined) {
     const el = document.querySelector<HTMLInputElement>("#name");
     if (el) {
@@ -768,10 +836,10 @@ function render(force = false) {
   on("copy-link", "click", async () => {
     try {
       await navigator.clipboard.writeText(location.href);
-      toast("邀请链接已复制，发给朋友吧。");
+      toast(t("ui.inviteCopied"));
     } catch {
       document.querySelector<HTMLInputElement>(".invite input")?.select();
-      toast("请复制选中的邀请链接。");
+      toast(t("ui.inviteCopyManual"));
     }
   });
   on("new-room", "click", () => {
@@ -784,9 +852,9 @@ function render(force = false) {
   on("entry", "submit", async (e) => {
     e.preventDefault();
     if (busy) return;
-    const name =
-      document.querySelector<HTMLInputElement>("#name")!.value.trim() ||
-      "匿名玩家";
+    const name = document
+      .querySelector<HTMLInputElement>("#name")!
+      .value.trim();
     set("uno-name", name);
     const room = roomFromUrl();
     await enter(room ? "join" : "create", name, room);
@@ -864,9 +932,16 @@ function renderHand() {
   hand.scrollTop = layout.paginated ? 0 : scrollTop;
   const label = app.querySelector<HTMLElement>(".hand-page-label")!;
   label.textContent = v.hand.length
-    ? `${start + 1}–${start + visible.length} / ${v.hand.length} 张`
-    : "0 张";
-  label.setAttribute("aria-label", `第 ${handPage + 1} 组，共 ${pages} 组手牌`);
+    ? t("ui.handRange", {
+        start: start + 1,
+        end: start + visible.length,
+        count: v.hand.length,
+      })
+    : t("ui.handEmpty");
+  label.setAttribute(
+    "aria-label",
+    t("ui.handPage", { page: handPage + 1, pages }),
+  );
   const previous = app.querySelector<HTMLButtonElement>("#hand-prev")!;
   const next = app.querySelector<HTMLButtonElement>("#hand-next")!;
   previous.disabled = busy || presenting || handPage === 0;
@@ -877,7 +952,7 @@ function renderHand() {
   ).length;
   jump.hidden = !elsewhere || v.turn !== v.me || v.phase !== "playing";
   jump.disabled = !canAct;
-  jump.textContent = `另有 ${elsewhere} 张可出 →`;
+  jump.textContent = t("ui.handElsewhere", { count: elsewhere });
   // Choose a different group even if the current one already has playable cards.
   jump.onclick = () => {
     const index = v.hand.findIndex(
@@ -959,9 +1034,8 @@ async function enter(
     } else if (!r.ok) {
       const retry =
         attempt &&
-        ["这个席位已在另一个页面连接。", "offline", "timeout"].includes(
-          r.error,
-        );
+        (r.message?.key === "server.error.seatInUse" ||
+          ["offline", "timeout"].includes(r.error));
       if (!retry) {
         if (attempt) stoppedRecoveryRoom = attempt.room;
         cancelRecovery();
@@ -991,8 +1065,8 @@ function chooseColor(c: Card | null) {
   pending = c;
   colorRevision = state.revision;
   document.querySelector("#color-title")!.textContent = c
-    ? "选择接下来的颜色"
-    : "选择颜色轮盘的颜色";
+    ? t("ui.chooseColor")
+    : t("ui.chooseRouletteColor");
   dialog("colors").showModal();
 }
 function closeChoices() {
@@ -1027,33 +1101,39 @@ function chooseTargets(
     return;
   }
   targetChoice = { action: a, revision: state.revision, targets };
-  document.querySelector("#target-title")!.textContent =
-    a.type === "play" ? "选择交换手牌的玩家" : "选择漏喊 UNO 的玩家";
-  document.querySelector("#target-options")!.innerHTML = targets
-    .map((target) => {
-      const player = state!.players[target];
-      return `<button class="target-option" data-target="${target}"><span class="avatar">${esc(player.name[0] ?? "?")}</span><span><b>${esc(player.name)}</b><small>${player.count} 张手牌</small></span><span aria-hidden="true">→</span></button>`;
-    })
-    .join("");
-  document
-    .querySelectorAll<HTMLButtonElement>("[data-target]")
-    .forEach((button) => {
-      button.addEventListener("click", () => {
-        const choice = targetChoice;
-        const target = Number(button.dataset.target);
-        if (
-          !choice ||
-          !state ||
-          choice.revision !== state.revision ||
-          !choice.targets.includes(target)
-        )
-          return;
-        closeChoices();
-        void submitChosenAction({ ...choice.action, target });
-      });
-    });
+  renderTargetOptions();
   dialog("targets").showModal();
 }
+function renderTargetOptions() {
+  if (!targetChoice || !state) return;
+  document.querySelector("#target-title")!.textContent = t(
+    targetChoice.action.type === "play" ? "ui.chooseSwap" : "ui.chooseCatch",
+  );
+  document.querySelector("#target-options")!.innerHTML = targetChoice.targets
+    .map((target) => {
+      const player = state!.players[target],
+        name = playerName(player);
+      return `<button class="target-option" data-target="${target}"><span class="avatar">${esc(name[0] ?? "?")}</span><span><b>${esc(name)}</b><small>${tx("ui.handCount", { count: player.count })}</small></span><span aria-hidden="true">→</span></button>`;
+    })
+    .join("");
+}
+on("target-options", "click", (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>(
+    "[data-target]",
+  );
+  if (!button) return;
+  const choice = targetChoice,
+    target = Number(button.dataset.target);
+  if (
+    !choice ||
+    !state ||
+    choice.revision !== state.revision ||
+    !choice.targets.includes(target)
+  )
+    return;
+  closeChoices();
+  void submitChosenAction({ ...choice.action, target });
+});
 async function leaveRoom() {
   if (busy) return;
   cancelRecovery();
@@ -1078,7 +1158,7 @@ function countdown() {
     .map((p) => p.deadline)
     .filter((d): d is number => d !== null);
   if (!deadlines.length) {
-    el.textContent = "等待连接恢复";
+    el.textContent = t("ui.waitConnection");
     return;
   }
   const seconds = Math.max(
@@ -1087,24 +1167,18 @@ function countdown() {
   );
   const remaining =
     seconds >= 60
-      ? `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
-      : `${seconds} 秒`;
-  el.textContent = `等待重连 ${remaining}`;
+      ? t("ui.countdownMinutes", {
+          minutes: Math.floor(seconds / 60),
+          seconds: seconds % 60,
+        })
+      : t("ui.countdownSeconds", { seconds });
+  el.textContent = t("ui.reconnectCountdown", { time: remaining });
 }
 setInterval(countdown, 500);
-document.querySelector("#rules-content")!.innerHTML = `
-  <div class="rules-tabs" role="tablist" aria-label="规则说明分类">
-    <button id="cards-tab" role="tab" aria-selected="true" aria-controls="cards-panel">每张牌的意思</button>
-    <button id="match-tab" role="tab" aria-selected="false" aria-controls="match-panel" tabindex="-1">对局规则</button>
-  </div>
-  <div id="cards-panel" role="tabpanel" aria-labelledby="cards-tab" tabindex="0">
-    <p class="guide-intro">对照牌面找作用：彩色牌展示一种颜色作为例子，同种牌的其他颜色效果相同。0 和 7 有特殊效果，单独列出。</p>
-    <div class="card-guide-list">${cardGuide.map((entry) => `<article class="card-guide-entry">${cardMarkup(entry.example)}<div><h3>${entry.title}</h3><p>${entry.effect}</p><p class="card-guide-note">${entry.note}</p></div></article>`).join("")}</div>
-    <aside class="guide-reminders"><h3>所有牌都要记住</h3><p>有待处理罚抽时，只能叠加不低于上一张罚抽数值的牌，或接受罚抽；+4 还可以质疑。初始翻牌只用数字牌，不触发 0 / 7 的效果。打出最后一张牌立即获胜，不再结算牌面效果。</p><p>+4 质疑成功：出牌者承担全部累计罚抽，质疑者抽 0 张、继续回合，整笔罚抽清零。质疑失败：质疑者抽累计罚抽量 +2 张，并跳过回合。例如累计 +12：成功时对手抽 12 张、你抽 0 张；失败时你抽 14 张。完整说明请切换到「对局规则」。</p></aside>
-  </div>
-  <div id="match-panel" role="tabpanel" aria-labelledby="match-tab" tabindex="0" hidden>${rules.map(([title, body]) => `<section><h3>${title}</h3><p>${body}</p></section>`).join("")}</div>`;
 const ruleTabs = ["cards", "match"] as const;
+let selectedRulesTab: (typeof ruleTabs)[number] = "cards";
 function selectRulesTab(selected: (typeof ruleTabs)[number], focus = false) {
+  selectedRulesTab = selected;
   for (const name of ruleTabs) {
     const tab = document.getElementById(`${name}-tab`)!;
     tab.setAttribute("aria-selected", String(name === selected));
@@ -1113,33 +1187,96 @@ function selectRulesTab(selected: (typeof ruleTabs)[number], focus = false) {
     if (name === selected && focus) tab.focus();
   }
 }
-for (const name of ruleTabs) {
-  on(`${name}-tab`, "click", () => selectRulesTab(name));
-  on(`${name}-tab`, "keydown", (event) => {
-    const key = (event as KeyboardEvent).key;
-    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
-    event.preventDefault();
-    selectRulesTab(
-      key === "Home"
-        ? "cards"
-        : key === "End"
-          ? "match"
-          : name === "cards"
-            ? "match"
-            : "cards",
-      true,
+function renderDialogs() {
+  const focus = document.activeElement as HTMLElement | null;
+  const focusedId = focus?.id,
+    focusedTarget = focus?.dataset.target;
+  const rulesScroll = dialog("rules").scrollTop;
+  document
+    .querySelectorAll<HTMLElement>("[data-i18n]")
+    .forEach((el) => (el.textContent = t(el.dataset.i18n!)));
+  document
+    .querySelectorAll<HTMLElement>("[data-i18n-aria]")
+    .forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nAria!)));
+  document
+    .querySelectorAll<HTMLElement>("[data-dialog-language]")
+    .forEach(
+      (el) =>
+        (el.innerHTML = languageSelect(
+          `${el.dataset.dialogLanguage}-language`,
+        )),
     );
-  });
+  document.querySelector("#rules-content")!.innerHTML = `
+    <div class="rules-tabs" role="tablist" aria-label="${tx("ui.rulesTabs")}">
+      <button id="cards-tab" role="tab" aria-selected="true" aria-controls="cards-panel">${tx("ui.cardGuideTab")}</button>
+      <button id="match-tab" role="tab" aria-selected="false" aria-controls="match-panel" tabindex="-1">${tx("ui.matchRulesTab")}</button>
+    </div>
+    <div id="cards-panel" role="tabpanel" aria-labelledby="cards-tab" tabindex="0">
+      <p class="guide-intro">${tx("ui.cardGuideIntro")}</p>
+      <div class="card-guide-list">${getCardGuide()
+        .map(
+          (entry) =>
+            `<article class="card-guide-entry">${cardMarkup(entry.example)}<div><h3>${esc(entry.title)}</h3><p>${esc(entry.effect)}</p><p class="card-guide-note">${esc(entry.note)}</p></div></article>`,
+        )
+        .join("")}</div>
+      <aside class="guide-reminders"><h3>${tx("ui.remindersTitle")}</h3><p>${tx("ui.remindersPlay")}</p><p>${tx("ui.remindersChallenge")}</p></aside>
+    </div><div id="match-panel" role="tabpanel" aria-labelledby="match-tab" tabindex="0" hidden>${getRules()
+      .map(
+        ([title, body]) =>
+          `<section><h3>${esc(title)}</h3><p>${esc(body)}</p></section>`,
+      )
+      .join("")}</div>`;
+  selectRulesTab(selectedRulesTab);
+  for (const name of ruleTabs) {
+    on(`${name}-tab`, "click", () => selectRulesTab(name));
+    on(`${name}-tab`, "keydown", (event) => {
+      const key = (event as KeyboardEvent).key;
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
+      event.preventDefault();
+      selectRulesTab(
+        key === "Home"
+          ? "cards"
+          : key === "End"
+            ? "match"
+            : name === "cards"
+              ? "match"
+              : "cards",
+        true,
+      );
+    });
+  }
+  document.querySelector("#color-title")!.textContent = t(
+    pending ? "ui.chooseColor" : "ui.chooseRouletteColor",
+  );
+  document.querySelector("#color-options")!.innerHTML = COLORS.map(
+    (color) =>
+      `<button class="${color}" data-color="${color}">${esc(colorName(color))}</button>`,
+  ).join("");
+  renderTargetOptions();
+  dialog("rules").scrollTop = rulesScroll;
+  if (focusedId)
+    document.getElementById(focusedId)?.focus({ preventScroll: true });
+  else if (focusedTarget)
+    document
+      .querySelector<HTMLElement>(`#targets [data-target="${focusedTarget}"]`)
+      ?.focus({ preventScroll: true });
 }
+document.addEventListener("change", (event) => {
+  const select = event.target;
+  if (
+    !(select instanceof HTMLSelectElement) ||
+    !select.matches(".language-select")
+  )
+    return;
+  const preference = select.value as LanguagePreference;
+  if (!["auto", "zh-CN", "en", "ja"].includes(preference)) return;
+  void setLanguagePreference(preference).then(() => render());
+});
 on("preview-sound", "click", async () => {
   gameAudio.setEnabled(true);
   await gameAudio.preview();
   updateSoundButton();
-  toast(
-    gameAudio.ready
-      ? "已播放试听音效"
-      : "浏览器暂未启用声音，请检查标签页静音或系统音量。",
-  );
+  toast(gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"));
 });
 on("close-rules", "click", () => dialog("rules").close());
 on("rules-done", "click", () => dialog("rules").close());
@@ -1149,30 +1286,28 @@ on("colors", "cancel", closeChoices);
 on("targets", "cancel", closeChoices);
 on("stay", "click", () => dialog("leave").close());
 on("confirm-leave", "click", () => leaveRoom());
-document.querySelector("#color-options")!.innerHTML = COLORS.map(
-  (c) => `<button class="${c}" data-color="${c}">${colorNames[c]}</button>`,
-).join("");
-document.querySelectorAll<HTMLButtonElement>("[data-color]").forEach((b) =>
-  b.addEventListener("click", async () => {
-    if (!state || colorRevision !== state.revision) return;
-    const color = b.dataset.color as (typeof COLORS)[number];
-    const chosenCard = pending;
-    closeChoices();
-    if (chosenCard) {
-      if (await action({ type: "play", cardId: chosenCard.id, color, uno })) {
-        uno = false;
-        render();
-      }
-    } else await action({ type: "roulette", color });
-  }),
-);
+on("color-options", "click", async (event) => {
+  const button = (event.target as Element).closest<HTMLButtonElement>(
+    "[data-color]",
+  );
+  if (!button || !state || colorRevision !== state.revision) return;
+  const color = button.dataset.color as (typeof COLORS)[number],
+    chosenCard = pending;
+  closeChoices();
+  if (chosenCard) {
+    if (await action({ type: "play", cardId: chosenCard.id, color, uno })) {
+      uno = false;
+      render();
+    }
+  } else await action({ type: "roulette", color });
+});
 socket.on("connect", () => {
   resync = true;
   online = true;
   render();
   const room = roomFromUrl();
   if (room && room !== stoppedRecoveryRoom && get(`uno-token-${room}`))
-    void enter("join", get("uno-name") ?? "匿名玩家", room);
+    void enter("join", get("uno-name") ?? "", room);
 });
 socket.on("disconnect", () => {
   online = false;

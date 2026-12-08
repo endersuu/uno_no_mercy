@@ -44,10 +44,11 @@ test("mobile debug export downloads the full round, keeps actions beyond the vis
   baseURL,
 }) => {
   const ca = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 390, height: 844 },
     reducedMotion: "reduce",
   });
-  const cb = await browser.newContext({ reducedMotion: "reduce" });
+  const cb = await browser.newContext({ locale: "zh-CN", reducedMotion: "reduce" });
   const a = await ca.newPage(),
     b = await cb.newPage();
   const errors: string[] = [];

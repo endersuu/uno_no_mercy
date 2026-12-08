@@ -1,3 +1,4 @@
+import { GameError } from "./messages.js";
 import { randomInt, randomUUID } from "node:crypto";
 import {
   COLORS,
@@ -10,6 +11,7 @@ import {
   type Card,
   type Color,
   type GameEvent,
+  type LocalizedMessage,
 } from "../shared/types.js";
 const CHALLENGEABLE_KINDS: ReadonlySet<Card["kind"]> = new Set([
   "draw4",
@@ -34,7 +36,9 @@ export interface Game {
   roulette: boolean;
   winner: number | null;
   reason: string;
+  reasonMessage?: LocalizedMessage;
   log: string[];
+  logMessages?: LocalizedMessage[];
   activity: ActivityEntry[];
   vulnerable: boolean[];
 }
@@ -84,9 +88,13 @@ export function newGame(
     playerCount < MIN_PLAYERS ||
     playerCount > MAX_PLAYERS
   )
-    throw Error(`对局人数必须为 ${MIN_PLAYERS}–${MAX_PLAYERS} 人。`);
+    throw new GameError(
+      "server.error.playerCount",
+      `对局人数必须为 ${MIN_PLAYERS}–${MAX_PLAYERS} 人。`,
+      { min: MIN_PLAYERS, max: MAX_PLAYERS },
+    );
   if (!Number.isInteger(turn) || turn < 0 || turn >= playerCount)
-    throw Error("无效的起始玩家。");
+    throw new GameError("server.error.startingPlayer", "无效的起始玩家。");
   const pile = shuffle(deck()),
     hands = Array.from({ length: playerCount }, () => [] as Card[]);
   captureInitialDeck?.([...pile]);
@@ -112,10 +120,11 @@ export function newGame(
     winner: null,
     reason: "",
     log: ["新一局开始，每人 7 张牌。"],
+    logMessages: [{ key: "server.log.newRound" }],
     activity: [],
     vulnerable: Array<boolean>(playerCount).fill(false),
   };
-  g.activity.push(activityEntry(g, [...g.log]));
+  g.activity.push(activityEntry(g, [...g.log], 0, g.logMessages));
   return g;
 }
 export function amount(c: Card): number {
@@ -155,12 +164,14 @@ export function playable(
   );
 }
 const actionNotes = new WeakMap<Game, string[]>();
+const localizedNotes = new WeakMap<Game, LocalizedMessage[]>();
 interface ActionEffects {
   drawn: number[];
   target?: number;
   swaps: { from: number; to: number }[];
   skipped: number[];
   eliminated: number[];
+  rouletteCards: Card[];
 }
 const actionEffects = new WeakMap<Game, ActionEffects>();
 function activePlayers(g: Game): number[] {
@@ -178,14 +189,23 @@ export function nextActivePlayer(g: Game, from: number, steps = 1): number {
   return p;
 }
 /** Keep eliminated hands in the snapshot so all 168 cards remain accounted for. */
-export function eliminatePlayer(g: Game, p: number, reason: string): void {
+export function eliminatePlayer(
+  g: Game,
+  p: number,
+  reason: string,
+  message?: LocalizedMessage,
+): void {
   if (g.winner !== null || g.eliminated[p]) return;
   if (!Number.isInteger(p) || p < 0 || p >= g.hands.length)
-    throw Error("无效玩家。");
+    throw new GameError("server.error.invalidPlayer", "无效玩家。");
   g.eliminated[p] = true;
   g.vulnerable[p] = false;
   actionEffects.get(g)?.eliminated.push(p);
-  note(g, `玩家 ${p + 1} 淘汰：${reason}`);
+  note(
+    g,
+    `玩家 ${p + 1} 淘汰：${reason}`,
+    message ?? { key: "server.log.eliminated", params: { player: p + 1 } },
+  );
   if (g.challenge?.offender === p) g.challenge = null;
   if (g.turn === p) {
     g.penalty = 0;
@@ -195,14 +215,30 @@ export function eliminatePlayer(g: Game, p: number, reason: string): void {
     g.turn = nextActivePlayer(g, p);
   }
   const remaining = activePlayers(g);
-  if (remaining.length === 1)
-    win(g, remaining[0], `其余玩家均已淘汰，成为最后的存活玩家。${reason}`);
+  if (remaining.length === 1) {
+    const key =
+      message?.key === "server.log.left"
+        ? "server.reason.lastStandingLeft"
+        : message?.key === "server.log.expired"
+          ? "server.reason.lastStandingExpired"
+          : message?.key === "server.log.mercyEliminated"
+            ? "server.reason.lastStandingMercy"
+            : "server.reason.lastStanding";
+    win(g, remaining[0], `其余玩家均已淘汰，成为最后的存活玩家。${reason}`, {
+      key,
+      ...(key === "server.reason.lastStanding"
+        ? {}
+        : { params: { player: p + 1 } }),
+    });
+  }
 }
 function closeUnoWindow(g: Game): void {
   g.vulnerable.fill(false);
 }
-function note(g: Game, text: string) {
+function note(g: Game, text: string, message: LocalizedMessage) {
   actionNotes.get(g)?.push(text);
+  localizedNotes.get(g)?.push(message);
+  g.logMessages = [...(g.logMessages ?? []), message].slice(-12);
   g.log.push(text);
   g.log = g.log.slice(-12);
 }
@@ -210,6 +246,7 @@ function activityEntry(
   g: Game,
   messages: string[],
   previousPenalty = 0,
+  logMessages: LocalizedMessage[] = [],
 ): ActivityEntry {
   // Record only public facts and the result at this moment, never private hands.
   return structuredClone({
@@ -222,12 +259,20 @@ function activityEntry(
     roulette: g.roulette,
     winner: g.winner,
     reason: g.reason,
+    ...(g.reasonMessage ? { reasonMessage: g.reasonMessage } : {}),
     messages,
+    logMessages,
   });
 }
-function win(g: Game, p: number, reason: string) {
+function win(
+  g: Game,
+  p: number,
+  reason: string,
+  reasonMessage: LocalizedMessage,
+) {
   g.winner = p;
   g.reason = reason;
+  g.reasonMessage = reasonMessage;
   g.challenge = null;
   g.roulette = false;
   g.penalty = 0;
@@ -247,7 +292,10 @@ function take(g: Game, p: number): Card | undefined {
   if (effects) effects.drawn[p]++;
   g.vulnerable[p] = false;
   if (g.hands[p].length >= 25)
-    eliminatePlayer(g, p, "达到 25 张手牌，触发 Mercy 淘汰。");
+    eliminatePlayer(g, p, "达到 25 张手牌，触发 Mercy 淘汰。", {
+      key: "server.log.mercyEliminated",
+      params: { player: p + 1 },
+    });
   return c;
 }
 function takeMany(g: Game, p: number, n: number) {
@@ -256,25 +304,29 @@ function takeMany(g: Game, p: number, n: number) {
 }
 export function act(g: Game, p: number, a: Action): void {
   if (!Number.isInteger(p) || p < 0 || p >= g.hands.length)
-    throw Error("无效玩家。");
+    throw new GameError("server.error.invalidPlayer", "无效玩家。");
   const card =
     a.type === "play" ? g.hands[p].find((c) => c.id === a.cardId) : undefined;
   const previousCount = g.hands[p].length;
   const challengeWon = g.challenge?.illegal;
   const previousPenalty = g.penalty;
   const messages: string[] = [];
+  const logMessages: LocalizedMessage[] = [];
   const effects: ActionEffects = {
     drawn: g.hands.map(() => 0),
     swaps: [],
     skipped: [],
     eliminated: [],
+    rouletteCards: [],
   };
   actionNotes.set(g, messages);
+  localizedNotes.set(g, logMessages);
   actionEffects.set(g, effects);
   try {
     applyAction(g, p, a);
   } finally {
     actionNotes.delete(g);
+    localizedNotes.delete(g);
     actionEffects.delete(g);
   }
   const swapped = effects.swaps.length > 0;
@@ -296,25 +348,39 @@ export function act(g: Game, p: number, a: Action): void {
     ...(effects.skipped.length ? { skipped: effects.skipped } : {}),
     ...(effects.eliminated.length ? { eliminated: effects.eliminated } : {}),
     direction: g.direction,
+    ...(a.type === "roulette" ? { rouletteCards: effects.rouletteCards } : {}),
   };
-  g.activity.push(activityEntry(g, messages, previousPenalty));
+  g.activity.push(activityEntry(g, messages, previousPenalty, logMessages));
   g.activity = g.activity.slice(-12);
 }
 function applyAction(g: Game, p: number, a: Action): void {
-  if (g.winner !== null) throw Error("本局已经结束。");
-  if (g.eliminated[p]) throw Error("你已淘汰，请等待本局结束。");
+  if (g.winner !== null)
+    throw new GameError("server.error.roundFinished", "本局已经结束。");
+  if (g.eliminated[p])
+    throw new GameError(
+      "server.error.eliminated",
+      "你已淘汰，请等待本局结束。",
+    );
   const effects = actionEffects.get(g)!;
   const requiresTurn = a.type !== "uno" && a.type !== "catch";
   if (requiresTurn) {
-    if (g.turn !== p) throw Error("还没轮到你。");
+    if (g.turn !== p)
+      throw new GameError("server.error.notYourTurn", "还没轮到你。");
     if (g.roulette && a.type !== "challenge" && a.type !== "roulette")
-      throw Error("请先选择轮盘颜色。");
+      throw new GameError("server.error.rouletteColor", "请先选择轮盘颜色。");
   }
   switch (a.type) {
     case "uno": {
-      if (g.hands[p].length !== 1) throw Error("只剩一张牌时才能喊 UNO。");
+      if (g.hands[p].length !== 1)
+        throw new GameError(
+          "server.error.unoOneCard",
+          "只剩一张牌时才能喊 UNO。",
+        );
       g.vulnerable[p] = false;
-      note(g, `玩家 ${p + 1} 喊了 UNO！`);
+      note(g, `玩家 ${p + 1} 喊了 UNO！`, {
+        key: "server.log.uno",
+        params: { player: p + 1 },
+      });
       return;
     }
     case "catch": {
@@ -322,19 +388,29 @@ function applyAction(g: Game, p: number, a: Action): void {
         (q) => q !== p && g.vulnerable[q],
       );
       if (a.target === undefined && targets.length > 1)
-        throw Error("请选择要抓漏喊的玩家。");
+        throw new GameError(
+          "server.error.chooseCatchTarget",
+          "请选择要抓漏喊的玩家。",
+        );
       const target = a.target ?? targets[0];
       if (!Number.isInteger(target) || !targets.includes(target))
-        throw Error("该玩家没有漏喊 UNO。");
+        throw new GameError("server.error.noMissedUno", "该玩家没有漏喊 UNO。");
       effects.target = target;
       takeMany(g, target, 2);
       g.vulnerable[target] = false;
-      note(g, `抓到漏喊 UNO！玩家 ${target + 1} 罚抽 2 张。`);
+      note(g, `抓到漏喊 UNO！玩家 ${target + 1} 罚抽 2 张。`, {
+        key: "server.log.caught",
+        params: { player: target + 1 },
+      });
       return;
     }
     case "challenge": {
       const c = g.challenge;
-      if (!c) throw Error("当前不能质疑。");
+      if (!c)
+        throw new GameError(
+          "server.error.challengeUnavailable",
+          "当前不能质疑。",
+        );
       effects.target = c.offender;
       closeUnoWindow(g);
       const total = g.penalty;
@@ -347,19 +423,25 @@ function applyAction(g: Game, p: number, a: Action): void {
         note(
           g,
           `质疑成功：出牌者仍有原颜色且当时可出的牌，承担全部累计罚抽 ${total} 张。你无需抽牌，罚抽已清零。${g.winner === null ? "你的回合继续。" : "本局结束。"}`,
+          { key: "server.log.challengeWon", params: { count: total } },
         );
       } else {
         const n = total + 2;
         takeMany(g, p, n);
         g.turn = nextActivePlayer(g, p);
         effects.skipped.push(p);
-        note(g, `质疑失败：罚抽 ${n} 张，跳过回合。`);
+        note(g, `质疑失败：罚抽 ${n} 张，跳过回合。`, {
+          key: "server.log.challengeLost",
+          params: { count: n },
+        });
       }
       return;
     }
     case "roulette": {
-      if (!g.roulette) throw Error("无效操作。");
-      if (!COLORS.includes(a.color)) throw Error("请先选择轮盘颜色。");
+      if (!g.roulette)
+        throw new GameError("server.error.invalidAction", "无效操作。");
+      if (!COLORS.includes(a.color))
+        throw new GameError("server.error.rouletteColor", "请先选择轮盘颜色。");
       closeUnoWindow(g);
       g.color = a.color;
       const revealed: string[] = [];
@@ -368,24 +450,33 @@ function applyAction(g: Game, p: number, a: Action): void {
         const c = take(g, p);
         if (!c) break;
         n++;
+        effects.rouletteCards.push(c);
         revealed.push(
           `${c.color ? colorNames[c.color] : "万能"} ${c.kind === "number" ? c.value : kindNames[c.kind]}`,
         );
         if (c.color === a.color) break;
       }
-      if (revealed.length) note(g, `轮盘公开翻牌：${revealed.join(" → ")}`);
+      if (revealed.length)
+        note(g, `轮盘公开翻牌：${revealed.join(" → ")}`, {
+          key: "server.log.rouletteReveal",
+          params: { count: revealed.length },
+        });
       g.roulette = false;
       g.turn = nextActivePlayer(g, p);
       effects.skipped.push(p);
       note(
         g,
         `玩家 ${p + 1} 选择${colorNames[a.color]}，轮盘抽取 ${n} 张，跳过回合。`,
+        { key: "server.log.roulette", params: { player: p + 1, count: n } },
       );
       return;
     }
     case "draw": {
       if (!g.penalty && g.hands[p].some((c) => playable(g, c)))
-        throw Error("有可出的牌，请先出牌。");
+        throw new GameError(
+          "server.error.playBeforeDraw",
+          "有可出的牌，请先出牌。",
+        );
       closeUnoWindow(g);
       g.challenge = null;
       if (g.penalty) {
@@ -395,7 +486,10 @@ function applyAction(g: Game, p: number, a: Action): void {
         g.lastPenalty = 0;
         g.turn = nextActivePlayer(g, p);
         effects.skipped.push(p);
-        note(g, `玩家 ${p + 1} 接受罚抽 ${n} 张，跳过回合。`);
+        note(g, `玩家 ${p + 1} 接受罚抽 ${n} 张，跳过回合。`, {
+          key: "server.log.penalty",
+          params: { player: p + 1, count: n },
+        });
         return;
       }
       let n = 0;
@@ -408,18 +502,25 @@ function applyAction(g: Game, p: number, a: Action): void {
         n++;
         if (playable(g, c)) break;
       }
-      note(g, `玩家 ${p + 1} 抽了 ${n} 张牌。`);
+      note(g, `玩家 ${p + 1} 抽了 ${n} 张牌。`, {
+        key: "server.log.draw",
+        params: { player: p + 1, count: n },
+      });
       return;
     }
     case "play": {
       const card = g.hands[p].find((c) => c.id === a.cardId);
-      if (!card || !playable(g, card)) throw Error("这张牌现在不能出。");
+      if (!card || !playable(g, card))
+        throw new GameError(
+          "server.error.cardUnplayable",
+          "这张牌现在不能出。",
+        );
       if (
         !card.color &&
         card.kind !== "roulette" &&
         (!a.color || !COLORS.includes(a.color))
       )
-        throw Error("请选择有效的颜色。");
+        throw new GameError("server.error.invalidColor", "请选择有效的颜色。");
       const active = activePlayers(g);
       let swapTarget: number | undefined;
       if (card.kind === "number" && card.value === 7 && g.hands[p].length > 1) {
@@ -432,7 +533,10 @@ function applyAction(g: Game, p: number, a: Action): void {
           swapTarget === p ||
           !active.includes(swapTarget)
         )
-          throw Error("请选择一位尚未淘汰的其他玩家交换手牌。");
+          throw new GameError(
+            "server.error.chooseSwapTarget",
+            "请选择一位尚未淘汰的其他玩家交换手牌。",
+          );
       }
       const previous = g.penalty;
       closeUnoWindow(g);
@@ -459,9 +563,10 @@ function applyAction(g: Game, p: number, a: Action): void {
       note(
         g,
         `玩家 ${p + 1} 打出${card.color ? colorNames[card.color] : ""}${card.kind === "number" ? card.value : kindNames[card.kind]}。`,
+        { key: "server.log.play", params: { player: p + 1 } },
       );
       if (!g.hands[p].length) {
-        win(g, p, "率先出完所有手牌。");
+        win(g, p, "率先出完所有手牌。", { key: "server.reason.emptyHand" });
         return;
       }
       if (card.kind === "reverse" || card.kind === "wild4")
@@ -476,7 +581,10 @@ function applyAction(g: Game, p: number, a: Action): void {
         );
         for (const q of [p, swapTarget])
           g.vulnerable[q] = g.hands[q].length === 1;
-        note(g, `玩家 ${p + 1} 与玩家 ${swapTarget + 1} 交换了全部手牌。`);
+        note(g, `玩家 ${p + 1} 与玩家 ${swapTarget + 1} 交换了全部手牌。`, {
+          key: "server.log.swap",
+          params: { player: p + 1, target: swapTarget + 1 },
+        });
       } else if (card.kind === "number" && card.value === 0) {
         const previousHands = [...g.hands];
         for (const from of active) {
@@ -488,13 +596,22 @@ function applyAction(g: Game, p: number, a: Action): void {
         note(
           g,
           `所有尚未淘汰的玩家按${g.direction === 1 ? "顺时针" : "逆时针"}方向传递手牌。`,
+          {
+            key:
+              g.direction === 1
+                ? "server.log.passClockwise"
+                : "server.log.passCounterclockwise",
+          },
         );
       } else {
         g.vulnerable[p] = g.hands[p].length === 1 && !a.uno;
       }
       if (a.uno && g.hands[p].length === 1) {
         g.vulnerable[p] = false;
-        note(g, `玩家 ${p + 1} 喊了 UNO！`);
+        note(g, `玩家 ${p + 1} 喊了 UNO！`, {
+          key: "server.log.uno",
+          params: { player: p + 1 },
+        });
       }
       if (card.kind === "skip") {
         effects.skipped.push(g.turn);
@@ -514,6 +631,6 @@ function applyAction(g: Game, p: number, a: Action): void {
       return;
     }
     default:
-      throw Error("无效操作。");
+      throw new GameError("server.error.invalidAction", "无效操作。");
   }
 }

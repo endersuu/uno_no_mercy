@@ -2,6 +2,10 @@ export const COLORS = ["red", "yellow", "green", "blue"] as const;
 export const RECONNECT_GRACE_MS = 5 * 60_000;
 export const MIN_PLAYERS = 2;
 export const MAX_PLAYERS = 6;
+export interface LocalizedMessage {
+  key: string;
+  params?: Record<string, string | number>;
+}
 export type Color = (typeof COLORS)[number];
 export type Kind =
   | "number"
@@ -65,7 +69,9 @@ export interface DebugGameState {
   roulette: boolean;
   winner: number | null;
   reason: string;
+  reasonMessage?: LocalizedMessage;
   log: string[];
+  logMessages?: LocalizedMessage[];
   vulnerable: boolean[];
 }
 export interface DebugState {
@@ -97,6 +103,7 @@ export interface DebugEntry {
   requestedRevision?: number;
   accepted: boolean;
   error?: string;
+  message?: LocalizedMessage;
   before: DebugState | null;
   after: DebugState;
 }
@@ -132,6 +139,8 @@ export interface GameEvent {
   skipped?: number[];
   eliminated?: number[];
   direction?: 1 | -1;
+  /** Roulette reveals are public; ordinary drawn faces must never be included. */
+  rouletteCards?: Card[];
 }
 /** A public action and its resolved state, kept for the visual activity log. */
 export interface ActivityEntry {
@@ -144,10 +153,13 @@ export interface ActivityEntry {
   roulette: boolean;
   winner: number | null;
   reason: string;
+  reasonMessage?: LocalizedMessage;
   messages?: string[];
+  logMessages?: LocalizedMessage[];
 }
 export interface PlayerView {
   name: string;
+  nameMessage?: LocalizedMessage;
   connected: boolean;
   count: number;
   deadline: number | null;
@@ -182,16 +194,18 @@ export interface View {
   roulette: boolean;
   winner: number | null;
   reason: string;
+  reasonMessage?: LocalizedMessage;
   pausedBy: number | null;
   disconnected: boolean;
   log: string[];
+  logMessages?: LocalizedMessage[];
   canCatch: boolean;
   unoNeeded: boolean;
   closed: boolean;
 }
 export type Reply =
   | { ok: true; room?: string; token?: string; snapshot?: DebugSnapshot }
-  | { ok: false; error: string };
+  | { ok: false; error: string; message?: LocalizedMessage };
 export const colorNames: Record<Color, string> = {
   red: "红色",
   yellow: "黄色",

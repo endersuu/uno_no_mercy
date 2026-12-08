@@ -1,8 +1,11 @@
-import { colorNames, kindNames, type View } from "../shared/types";
-import { cardMarkup } from "./cards";
+import type { View } from "../shared/types";
+import { getLocale, t, translateMessage } from "./i18n";
+import { cardLabel, cardMarkup } from "./cards";
 import {
   affectedTarget,
   describeActivity,
+  joinPlayerNames,
+  joinSentences,
   playerName,
   skippedPlayers,
   swapTransfers,
@@ -14,16 +17,24 @@ export interface Feedback {
 }
 export function describeEvent(v: View): Feedback {
   const e = v.event;
+  const result = () =>
+    t("activity.winnerReason", {
+      winner: playerName(v, v.winner!),
+      reason: translateMessage(
+        v.reasonMessage,
+        getLocale() === "zh-CN" ? v.reason : "",
+      ),
+    });
   if (!e && v.phase === "finished" && v.winner !== null)
     return {
-      title: "本局结束",
-      detail: `${playerName(v, v.winner)}获胜。${v.reason}`,
+      title: t("motion.finishedTitle"),
+      detail: result(),
       tone: v.winner === v.me ? "success" : "normal",
     };
   if (!e)
     return {
-      title: "新一局，手牌已发好",
-      detail: `每人 7 张牌。轮到 ${playerName(v, v.turn)} 出牌。`,
+      title: t("motion.dealtTitle"),
+      detail: t("motion.dealtDetail", { target: playerName(v, v.turn) }),
       tone: "normal",
     };
   const actor = playerName(v, e.actor);
@@ -36,6 +47,7 @@ export function describeEvent(v: View): Feedback {
     roulette: v.roulette,
     winner: v.winner,
     reason: v.reason,
+    reasonMessage: v.reasonMessage,
   };
   const description = describeActivity(captured, v);
   let title = description.title;
@@ -43,21 +55,45 @@ export function describeEvent(v: View): Feedback {
   let tone: Feedback["tone"] =
     v.penalty || e.drawn.some((count) => count > 0) ? "attack" : "normal";
   if (e.card) {
-    const label =
-      e.card.kind === "number" ? String(e.card.value) : kindNames[e.card.kind];
-    title = `${actor}打出了 ${e.card.color ? colorNames[e.card.color] + " " : ""}${label}`;
+    title = t("motion.playedTitle", { actor, card: cardLabel(e.card) });
   } else if (e.action === "challenge") {
-    title = `${actor}质疑${e.challengeWon ? "成功" : "失败"}`;
+    title = t(
+      e.challengeWon ? "motion.challengeWonTitle" : "motion.challengeLostTitle",
+      { actor },
+    );
     const penalized = e.challengeWon ? affectedTarget(e, v) : e.actor;
-    const who = penalized === undefined ? "出牌者" : playerName(v, penalized);
+    const player =
+      penalized === undefined
+        ? t("activity.offender")
+        : playerName(v, penalized);
     const count = penalized === undefined ? 0 : (e.drawn[penalized] ?? 0);
-    detail = e.challengeWon
-      ? `${who}承担全部累计罚抽，已抽 ${count} 张；质疑者无需抽牌，罚抽已清零。${v.phase === "finished" ? "本局结束。" : "质疑者继续出牌。"}`
-      : `${who}罚抽 ${count} 张，已包含额外 2 张，跳过回合。`;
+    const parts = [
+      t(
+        e.challengeWon
+          ? "motion.challengeWonDetail"
+          : "motion.challengeLostDetail",
+        { player, count },
+      ),
+    ];
+    if (e.challengeWon)
+      parts.push(
+        t(
+          v.phase === "finished"
+            ? "motion.roundEnded"
+            : "motion.challengerContinues",
+        ),
+      );
     if (e.eliminated?.length)
-      detail += `${e.eliminated.map((seat) => playerName(v, seat)).join("、")}达到 25 张手牌，已淘汰。`;
+      parts.push(
+        t("motion.eliminated", {
+          players: joinPlayerNames(
+            e.eliminated.map((seat) => playerName(v, seat)),
+          ),
+        }),
+      );
     if (v.phase === "finished" && v.winner !== null)
-      detail += `${playerName(v, v.winner)}获胜。`;
+      parts.push(t("motion.winner", { winner: playerName(v, v.winner) }));
+    detail = joinSentences(parts);
     tone = e.challengeWon ? "success" : "attack";
   } else if (
     e.action === "uno" ||
@@ -69,8 +105,7 @@ export function describeEvent(v: View): Feedback {
   if (v.phase === "finished") {
     tone = v.winner === v.me ? "success" : "normal";
     // A leave/timeout may finish the round without creating a new card event.
-    if (captured.winner !== v.winner && v.winner !== null)
-      detail = `${playerName(v, v.winner)}获胜。${v.reason}`;
+    if (captured.winner !== v.winner && v.winner !== null) detail = result();
   }
   return { title, detail, tone };
 }
@@ -290,8 +325,8 @@ export async function opening(
     effect(
       run,
       "deal",
-      "新一局 · 翻开首张牌",
-      "数字牌决定起始颜色，准备出牌。",
+      t("motion.openingTitle"),
+      t("motion.openingDetail"),
       "✦",
     );
     if (!next.top || run.aborted) return;
@@ -361,8 +396,8 @@ export async function transition(
       const label = effect(
         run,
         "play",
-        `${actor}出牌`,
-        `${e.card.color ? colorNames[e.card.color] + " " : ""}${e.card.kind === "number" ? e.card.value : kindNames[e.card.kind]}`,
+        t("motion.playTitle", { actor }),
+        cardLabel(e.card),
         "↗",
       );
       run.hide(source);
@@ -403,7 +438,7 @@ export async function transition(
       effect(
         run,
         "swap",
-        passing ? "全员传递手牌" : "交换全部手牌",
+        t(passing ? "motion.passHands" : "motion.swapHands"),
         describeEvent(next).detail,
         "⇄",
       );
@@ -430,8 +465,13 @@ export async function transition(
         run,
         reversed ? "reverse" : "skip",
         reversed
-          ? "出牌方向已反转"
-          : `${skipped.map((seat) => playerName(next, seat)).join("、") || "下一位玩家"}被跳过`,
+          ? t("motion.reverse")
+          : t("motion.skipped", {
+              players:
+                joinPlayerNames(
+                  skipped.map((seat) => playerName(next, seat)),
+                ) || t("activity.nextPlayer"),
+            }),
         describeEvent(next).detail,
         reversed ? "⇄" : "⊘",
       );
@@ -457,8 +497,8 @@ export async function transition(
       effect(
         run,
         "discard",
-        `一次打出 ${e.discarded} 张`,
-        "同色手牌已全部弃掉。",
+        t("motion.discardTitle", { count: e.discarded }),
+        t("motion.discardDetail"),
         "⇊",
       );
       await run.wait(400);
@@ -466,7 +506,7 @@ export async function transition(
       effect(
         run,
         "challenge",
-        e.challengeWon ? "质疑成功" : "质疑失败",
+        t(e.challengeWon ? "motion.challengeWon" : "motion.challengeLost"),
         describeEvent(next).detail,
         e.challengeWon ? "✓" : "!",
       );
@@ -481,10 +521,15 @@ export async function transition(
           effect(
             run,
             "draw",
-            `${playerName(next, p)}抽 ${e.drawn[p]} 张`,
-            next.players[p].eliminated
-              ? "手牌达到 25 张，已淘汰。"
-              : "新牌即将加入手牌。",
+            t("motion.drawTitle", {
+              player: playerName(next, p),
+              count: e.drawn[p],
+            }),
+            t(
+              next.players[p].eliminated
+                ? "motion.drawEliminated"
+                : "motion.drawDetail",
+            ),
             "+",
           );
         for (let i = 0; i < Math.min(e.drawn[p], 5); i++)

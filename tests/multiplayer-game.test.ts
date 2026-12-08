@@ -372,8 +372,12 @@ for (const count of [2, 3, 4, 5, 6]) {
           ),
         );
         const event = JSON.stringify(g.event);
+        const revealed = new Set(
+          g.event?.rouletteCards?.map((card) => card.id),
+        );
+        if (revealed.size) assert.equal(g.event!.action, "roulette");
         for (const held of g.hands.flat())
-          assert.equal(event.includes(held.id), false);
+          assert.equal(event.includes(held.id), revealed.has(held.id));
       }
       assert.notEqual(g.winner, null, `round ${round} did not terminate`);
       assert.equal(g.eliminated[g.winner!], false);

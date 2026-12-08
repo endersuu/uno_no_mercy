@@ -45,8 +45,8 @@ function observeJoins(page: Page) {
 }
 
 async function pair(browser: Browser) {
-  const ca = await browser.newContext(),
-    cb = await browser.newContext();
+  const ca = await browser.newContext({ locale: "zh-CN" }),
+    cb = await browser.newContext({ locale: "zh-CN" });
   const a = await ca.newPage(),
     b = await cb.newPage();
   await a.goto("/");
@@ -87,7 +87,7 @@ test("a saved seat keeps retrying beyond one minute, then restores the same hand
   browser,
 }) => {
   const { ca, cb, a, b, room, token, url } = await pair(browser);
-  const replacement = await browser.newContext();
+  const replacement = await browser.newContext({ locale: "zh-CN" });
   try {
     const cards = await a
       .locator(".hand [data-card]")
@@ -158,7 +158,7 @@ test("a saved seat keeps retrying beyond one minute, then restores the same hand
 test("a missing room is a terminal resume error and does not keep retrying", async ({
   browser,
 }) => {
-  const context = await browser.newContext();
+  const context = await browser.newContext({ locale: "zh-CN" });
   try {
     const room = "missing-reconnect-room";
     await seedSeat(context, room, "saved-test-seat");
@@ -180,7 +180,7 @@ test("choosing a new room cancels a pending seat recovery", async ({
   browser,
 }) => {
   const { ca, cb, room, token, url } = await pair(browser);
-  const replacement = await browser.newContext();
+  const replacement = await browser.newContext({ locale: "zh-CN" });
   try {
     await seedSeat(replacement, room, token);
     const page = await replacement.newPage();
@@ -206,7 +206,7 @@ test("seat recovery stops after the five-minute window without taking over a liv
   browser,
 }) => {
   const { ca, cb, a, b, room, token, url } = await pair(browser);
-  const replacement = await browser.newContext();
+  const replacement = await browser.newContext({ locale: "zh-CN" });
   try {
     await seedSeat(replacement, room, token);
     const page = await replacement.newPage();

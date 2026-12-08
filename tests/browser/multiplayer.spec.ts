@@ -36,6 +36,7 @@ test("six players prepare in the lobby, the host starts, and every table shows f
   const contexts = await Promise.all(
     Array.from({ length: 7 }, (_, i) =>
       browser.newContext({
+        locale: "zh-CN",
         reducedMotion: "reduce",
         ...(i === 0
           ? {

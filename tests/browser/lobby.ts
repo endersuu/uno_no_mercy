@@ -11,8 +11,12 @@ export async function readyAndStart(players: Page[]) {
     );
   }
   for (const [seat, page] of players.entries()) {
-    await page.locator("#ready").click();
-    await expect(page.locator("#ready")).toContainText("取消准备");
+    if ((await page.locator("#ready").getAttribute("aria-pressed")) !== "true")
+      await page.locator("#ready").click();
+    await expect(page.locator("#ready")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
     // Each vote increments the room revision. The next player must receive it
     // before submitting their own action, or that action is correctly rejected.
     for (const viewer of players)

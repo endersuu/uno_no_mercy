@@ -1,4 +1,20 @@
-import { colorNames, face, kindNames, type Card } from "../shared/types";
+import { face, type Card } from "../shared/types";
+import { colorName, kindName, t } from "./i18n";
+const escape = (text: string) =>
+  text.replace(
+    /[&<>"']/g,
+    (character) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        character
+      ]!,
+  );
+export function cardLabel(c: Card): string {
+  if (!c.color) return kindName(c.kind);
+  return t("cards.label", {
+    color: colorName(c.color),
+    kind: c.kind === "number" ? String(c.value) : kindName(c.kind),
+  });
+}
 const inks = {
   red: "#ed1c24",
   yellow: "#f8cf00",
@@ -27,7 +43,7 @@ export function cardMarkup(
   enabled = false,
   fresh = false,
 ) {
-  const label = `${c.color ? colorNames[c.color] : "万能"} ${c.kind === "number" ? c.value : kindNames[c.kind]}`;
+  const label = escape(cardLabel(c));
   const back = c.color ? inks[c.color] : "#151515";
   const cornerFit =
     face(c).length > 2
@@ -44,5 +60,5 @@ export function cardMarkup(
           : c.kind === "roulette"
             ? "◉"
             : "⊘";
-  return `<${button ? "button" : "div"} class="card uno-card ${c.color ?? "wild"} ${button && !enabled ? "unplayable" : ""}" ${button ? `data-card="${c.id}" ${enabled ? "" : "disabled"}` : ""} aria-label="${label}" title="${label}"><svg class="card-art" viewBox="0 0 100 150" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><rect x="1" y="1" width="98" height="148" rx="12" fill="#111"/><rect x="5" y="5" width="90" height="140" rx="9" fill="white"/><rect x="8" y="8" width="84" height="134" rx="7" fill="${back}"/><ellipse cx="50" cy="75" rx="31" ry="57" transform="rotate(28 50 75)" fill="${c.color ? "white" : "#242424"}" stroke="white" stroke-width="2"/>${symbol(c)}<g fill="white" stroke="#111" stroke-width=".6" paint-order="stroke" class="uno-corner"><text x="12" y="29"${cornerFit}>${corners}</text><text x="12" y="29" transform="rotate(180 50 75)"${cornerFit}>${corners}</text></g></svg>${c.kind !== "number" ? `<span class="uno-action-label">${kindNames[c.kind]}</span>` : ""}${button && fresh ? '<span class="new-card-tag">新牌</span>' : ""}</${button ? "button" : "div"}>`;
+  return `<${button ? "button" : "div"} class="card uno-card ${c.color ?? "wild"} ${button && !enabled ? "unplayable" : ""}" ${button ? `data-card="${c.id}" ${enabled ? "" : "disabled"}` : ""} aria-label="${label}" title="${label}"><svg class="card-art" viewBox="0 0 100 150" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><rect x="1" y="1" width="98" height="148" rx="12" fill="#111"/><rect x="5" y="5" width="90" height="140" rx="9" fill="white"/><rect x="8" y="8" width="84" height="134" rx="7" fill="${back}"/><ellipse cx="50" cy="75" rx="31" ry="57" transform="rotate(28 50 75)" fill="${c.color ? "white" : "#242424"}" stroke="white" stroke-width="2"/>${symbol(c)}<g fill="white" stroke="#111" stroke-width=".6" paint-order="stroke" class="uno-corner"><text x="12" y="29"${cornerFit}>${corners}</text><text x="12" y="29" transform="rotate(180 50 75)"${cornerFit}>${corners}</text></g></svg>${c.kind !== "number" ? `<span class="uno-action-label">${escape(t(`cards.short.${c.kind}`))}</span>` : ""}${button && fresh ? `<span class="new-card-tag">${escape(t("cards.fresh"))}</span>` : ""}</${button ? "button" : "div"}>`;
 }

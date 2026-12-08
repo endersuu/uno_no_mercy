@@ -7,8 +7,8 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
 }) => {
   // A full random round includes a readable animation beat for every move.
   test.setTimeout(240_000);
-  const aContext = await browser.newContext(),
-    bContext = await browser.newContext();
+  const aContext = await browser.newContext({ locale: "zh-CN" }),
+    bContext = await browser.newContext({ locale: "zh-CN" });
   const a = await aContext.newPage(),
     b = await bContext.newPage();
   const errors: string[] = [];
@@ -32,7 +32,7 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await expect(a.locator(".opponent")).toContainText("Bob");
   await expect(a.locator(".game")).not.toContainText("undefined");
   await a.screenshot({ path: "/tmp/uno-table.png", fullPage: true });
-  const third = await browser.newPage();
+  const third = await browser.newPage({ locale: "zh-CN" });
   await third.goto(url);
   await third.getByRole("button", { name: "加入房间" }).click();
   await expect(third.locator("#toast")).toContainText("不能加入");
@@ -154,7 +154,7 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await expect(a.locator(".result")).toContainText("离开了房间");
   await a.locator("#back-home").click();
   await expect(a.locator(".landing")).toBeVisible();
-  const absent = await browser.newPage();
+  const absent = await browser.newPage({ locale: "zh-CN" });
   await absent.goto(url);
   await absent.getByRole("button", { name: "加入房间" }).click();
   await expect(absent.locator("#toast")).toContainText("已销毁");
@@ -167,6 +167,7 @@ test("mobile landing, room and rules have no horizontal overflow", async ({
   browser,
 }) => {
   const context = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,

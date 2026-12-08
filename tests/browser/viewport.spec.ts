@@ -1,7 +1,6 @@
+import { mountView } from "./view-fixture";
 import { readyAndStart, assertOpponentsFit } from "./lobby";
 import { test, expect, type Browser, type Page } from "@playwright/test";
-import { build } from "esbuild";
-import { readFile } from "node:fs/promises";
 import type { ActivityEntry, Card, View } from "../../src/shared/types";
 
 const screens = [
@@ -266,8 +265,8 @@ async function pair(
   browser: Browser,
   viewport: { width: number; height: number },
 ) {
-  const ca = await browser.newContext({ viewport });
-  const cb = await browser.newContext({ viewport });
+  const ca = await browser.newContext({ locale: "zh-CN", viewport });
+  const cb = await browser.newContext({ locale: "zh-CN", viewport });
   const a = await ca.newPage(),
     b = await cb.newPage();
   await a.goto("/");
@@ -641,94 +640,12 @@ function denseSnapshot(count = 24): View {
     closed: false,
   };
 }
-let bundle:
-  Promise<{ script: string; style: string; html: string }> | undefined;
-async function fixtureBundle() {
-  bundle ??= (async () => {
-    const result = await build({
-      entryPoints: ["src/client/main.ts"],
-      bundle: true,
-      write: false,
-      outfile: "viewport-fixture.js",
-      format: "iife",
-      platform: "browser",
-      plugins: [
-        {
-          name: "deterministic-transport",
-          setup(plugin) {
-            plugin.onResolve({ filter: /^socket\.io-client$/ }, () => ({
-              path: "socket",
-              namespace: "viewport",
-            }));
-            plugin.onLoad({ filter: /.*/, namespace: "viewport" }, () => ({
-              loader: "js",
-              contents: `
-            export function io() {
-              const listeners = new Map();
-              let view = structuredClone(window.__viewportFixture);
-              window.__viewportCommands = [];
-              const emit = (name, value) => { for (const fn of listeners.get(name) ?? []) fn(value); };
-              window.__setViewportState = (next) => { view = next; emit('state', view); };
-              const socket = {
-                connected: false,
-                on(name, fn) { const list = listeners.get(name) ?? []; list.push(fn); listeners.set(name, list); return socket; },
-                connect() { socket.connected = true; queueMicrotask(() => { emit('connect'); emit('state', view); }); return socket; },
-                disconnect() { socket.connected = false; emit('disconnect'); return socket; },
-                timeout() { return socket; },
-                async emitWithAck(name, command) {
-                  window.__viewportCommands.push(structuredClone(command));
-                  const action = command.action;
-                  if (action?.type === 'pause' || action?.type === 'resume') {
-                    view = { ...view, revision: view.revision + 1, pausedBy: action.type === 'pause' ? 0 : null };
-                    emit('state', view);
-                  }
-                  return { ok: true, room: view.room, token: 'fixture-token' };
-                }
-              };
-              return socket;
-            }
-          `,
-            }));
-          },
-        },
-      ],
-    });
-    return {
-      script: result.outputFiles.find((file) => file.path.endsWith(".js"))!
-        .text,
-      style: result.outputFiles.find((file) => file.path.endsWith(".css"))!
-        .text,
-      html: (await readFile("src/client/index.html", "utf8")).replace(
-        /<script type="module" src="\/main.ts"><\/script>/,
-        "",
-      ),
-    };
-  })();
-  return bundle;
-}
 async function denseGame(
   page: Page,
   view = denseSnapshot(),
   safeArea?: { top: number; bottom: number },
 ) {
-  const { script, style, html } = await fixtureBundle();
-  await page.route("**/viewport-harness", (route) =>
-    route.fulfill({ contentType: "text/html", body: html }),
-  );
-  await page.goto("/viewport-harness");
-  await page.addStyleTag({
-    content: safeArea
-      ? style.replace(
-          /env\(safe-area-inset-(top|bottom),\s*0px\)/g,
-          (_, edge: "top" | "bottom") => `${safeArea[edge]}px`,
-        )
-      : style,
-  });
-  await page.evaluate((view) => {
-    (window as any).__viewportFixture = view;
-  }, view);
-  await page.addScriptTag({ content: script });
-  await expect(page.locator(".game")).toBeVisible();
+  await mountView(page, view, safeArea);
   await settled(page);
 }
 for (const viewport of [

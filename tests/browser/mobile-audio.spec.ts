@@ -119,11 +119,13 @@ test("phone viewport resize preserves deal and card landing sounds while pause c
   browser,
 }) => {
   const ca = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
   });
   const cb = await browser.newContext({
+    locale: "zh-CN",
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,

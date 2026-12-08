@@ -1,3 +1,4 @@
+import { GameError } from "./messages.js";
 import {
   appendFileSync,
   mkdtempSync,
@@ -51,7 +52,7 @@ export class DebugRecords {
       initialDeck,
       initialDeckTop: "last",
       server: {
-        appVersion: process.env.npm_package_version ?? "0.9.0",
+        appVersion: process.env.npm_package_version ?? "0.10.0",
         commit: process.env.RENDER_GIT_COMMIT ?? null,
         rulesVersion: "no-mercy-multiplayer-house-v3",
       },
@@ -133,7 +134,11 @@ export class DebugRecords {
     current?: DebugState,
   ): DebugSnapshot {
     const record = this.rooms.get(room)?.get(roundId);
-    if (!record) throw Error("找不到这局的调试记录，请选择当前房间内的对局。");
+    if (!record)
+      throw new GameError(
+        "server.error.debugRoundMissing",
+        "找不到这局的调试记录，请选择当前房间内的对局。",
+      );
     const entries: DebugEntry[] = [];
     if (record.path) {
       try {

@@ -1,3 +1,4 @@
+import { GameError } from "./messages.js";
 import { randomBytes } from "node:crypto";
 import { act, eliminatePlayer, newGame, playable, type Game } from "./game.js";
 import { DebugRecords } from "./debug-records.js";
@@ -13,11 +14,13 @@ import type {
   DebugState,
   RoomAction,
   View,
+  LocalizedMessage,
 } from "../shared/types.js";
 interface Seat {
   token: string;
   socket: string | null;
   name: string;
+  nameMessage?: LocalizedMessage;
   deadline: number | null;
   rematch: boolean;
   ready: boolean;
@@ -32,6 +35,7 @@ interface Room {
   round: number;
   host: number;
   roundNames: string[];
+  roundNameMessages: (LocalizedMessage | undefined)[];
 }
 type Audit = Pick<
   DebugEntry,
@@ -46,7 +50,11 @@ export class Rooms {
     private debug = new DebugRecords(),
   ) {}
   create(socket: string, name: string) {
-    if (this.rooms.size >= 1000) throw Error("房间已满，请稍后再试。");
+    if (this.rooms.size >= 1000)
+      throw new GameError(
+        "server.error.serverRoomsFull",
+        "房间已满，请稍后再试。",
+      );
     const id = randomBytes(9).toString("base64url");
     const r: Room = {
       id,
@@ -58,22 +66,33 @@ export class Rooms {
       round: 0,
       host: 0,
       roundNames: [],
+      roundNameMessages: [],
     };
     this.rooms.set(id, r);
     return this.join(id, socket, name);
   }
   join(id: string, socket: string, name: string, token?: string) {
     const r = this.rooms.get(id);
-    if (!r) throw Error("房间不存在或已销毁，请创建新房间。");
+    if (!r)
+      throw new GameError(
+        "server.error.roomMissing",
+        "房间不存在或已销毁，请创建新房间。",
+      );
     const old = r.seats.findIndex((s) => !!s && !!token && s.token === token);
     if (old >= 0) {
       const s = r.seats[old]!;
       if (s.deadline !== null && s.deadline <= this.now()) {
         this.expire();
-        throw Error("重连已超过 5 分钟。");
+        throw new GameError(
+          "server.error.reconnectExpired",
+          "重连已超过 5 分钟。",
+        );
       }
       if (s.socket && s.socket !== socket)
-        throw Error("这个席位已在另一个页面连接。");
+        throw new GameError(
+          "server.error.seatInUse",
+          "这个席位已在另一个页面连接。",
+        );
       const before = this.debugState(r);
       s.socket = socket;
       s.deadline = null;
@@ -84,14 +103,27 @@ export class Rooms {
       );
       return { room: id, token: s.token };
     }
-    if (r.closed || r.game) throw Error("房间已经开始或结束，不能加入。");
+    if (r.closed || r.game)
+      throw new GameError(
+        "server.error.roomStarted",
+        "房间已经开始或结束，不能加入。",
+      );
     let p = r.seats.findIndex((s) => !s);
     if (p < 0) p = r.seats.length;
-    if (p >= MAX_PLAYERS) throw Error("房间已有 6 位玩家。");
+    if (p >= MAX_PLAYERS)
+      throw new GameError("server.error.roomFull", "房间已有 6 位玩家。");
     const s: Seat = {
       token: randomBytes(24).toString("base64url"),
       socket,
       name: name.trim().slice(0, 16) || `玩家 ${p + 1}`,
+      ...(!name.trim()
+        ? {
+            nameMessage: {
+              key: "server.player.default",
+              params: { player: p + 1 },
+            },
+          }
+        : {}),
       deadline: null,
       rematch: false,
       ready: false,
@@ -107,7 +139,7 @@ export class Rooms {
       const p = r.seats.findIndex((s) => s?.socket === socket);
       if (p >= 0) return { r, p };
     }
-    throw Error("请先加入房间。");
+    throw new GameError("server.error.notSeated", "请先加入房间。");
   }
   update(socket: string, revision: number, action: RoomAction) {
     const { r, p } = this.find(socket);
@@ -129,21 +161,28 @@ export class Rooms {
         revision > r.revision ||
         (!readiness && revision !== r.revision)
       )
-        throw Error("状态已更新，请重新操作。");
-      if (r.closed) throw Error("有玩家已离开，请创建新房间。");
+        throw new GameError(
+          "server.error.staleState",
+          "状态已更新，请重新操作。",
+        );
+      if (r.closed)
+        throw new GameError(
+          "server.error.roomClosed",
+          "有玩家已离开，请创建新房间。",
+        );
       if (
         action.type === "play" &&
         (typeof action.cardId !== "string" ||
           action.cardId.length > 64 ||
           (action.uno !== undefined && typeof action.uno !== "boolean"))
       )
-        throw Error("无效牌。");
+        throw new GameError("server.error.invalidCard", "无效牌。");
       if (
         "color" in action &&
         action.color !== undefined &&
         !COLORS.includes(action.color)
       )
-        throw Error("请选择有效颜色。");
+        throw new GameError("server.error.invalidColor", "请选择有效颜色。");
       if (
         "target" in action &&
         action.target !== undefined &&
@@ -151,18 +190,26 @@ export class Rooms {
           action.target < 0 ||
           action.target >= r.seats.length)
       )
-        throw Error("请选择有效玩家。");
+        throw new GameError("server.error.choosePlayer", "请选择有效玩家。");
       if (action.type === "ready" || action.type === "rematch") {
-        if (r.game && r.game.winner === null) throw Error("本局还未结束。");
+        if (r.game && r.game.winner === null)
+          throw new GameError("server.error.roundInProgress", "本局还未结束。");
         if (action.type === "ready" && typeof action.ready !== "boolean")
-          throw Error("无效准备状态。");
+          throw new GameError("server.error.invalidReady", "无效准备状态。");
         const ready = action.type === "rematch" || action.ready;
         r.seats[p]!.ready = ready;
         r.seats[p]!.rematch = ready;
       } else if (action.type === "start") {
-        if (r.host !== p) throw Error("只有房主可以开始游戏。");
+        if (r.host !== p)
+          throw new GameError(
+            "server.error.hostOnly",
+            "只有房主可以开始游戏。",
+          );
         if (!this.canStart(r))
-          throw Error("至少需要 2 位玩家，所有玩家在线并准备后才能开始。");
+          throw new GameError(
+            "server.error.notReady",
+            "至少需要 2 位玩家，所有玩家在线并准备后才能开始。",
+          );
         // Record the old round before seat compaction changes player indices.
         this.record(r, audit, true, undefined, r.revision + 1);
         if (r.game) r.round++;
@@ -175,17 +222,25 @@ export class Rooms {
         this.publish(r);
         return;
       } else {
-        if (!r.game || r.game.winner !== null) throw Error("当前不在对局中。");
+        if (!r.game || r.game.winner !== null)
+          throw new GameError("server.error.notPlaying", "当前不在对局中。");
         if (r.game.eliminated[p])
-          throw Error("你已淘汰，可以观战并等待下一局。");
+          throw new GameError(
+            "server.error.spectator",
+            "你已淘汰，可以观战并等待下一局。",
+          );
         if (action.type === "pause") {
           if (r.pausedBy === null) r.pausedBy = p;
         } else if (action.type === "resume") {
-          if (r.pausedBy !== p) throw Error("请等待发起暂停的玩家继续。");
+          if (r.pausedBy !== p)
+            throw new GameError(
+              "server.error.pauseOwner",
+              "请等待发起暂停的玩家继续。",
+            );
           r.pausedBy = null;
         } else {
           if (r.pausedBy !== null || this.disconnected(r))
-            throw Error("游戏已暂停。");
+            throw new GameError("server.error.paused", "游戏已暂停。");
           act(r.game, p, action);
         }
       }
@@ -195,6 +250,10 @@ export class Rooms {
         audit,
         false,
         error instanceof Error ? error.message : "操作失败。",
+        r.revision,
+        error instanceof GameError
+          ? error.localizedMessage
+          : { key: "server.error.requestFailed" },
       );
       throw error;
     }
@@ -222,7 +281,11 @@ export class Rooms {
   private remove(r: Room, p: number, reason: string, kind: "leave" | "expire") {
     const before = this.debugState(r);
     r.seats[p] = null;
-    if (r.game && r.game.winner === null) eliminatePlayer(r.game, p, reason);
+    if (r.game && r.game.winner === null)
+      eliminatePlayer(r.game, p, reason, {
+        key: kind === "leave" ? "server.log.left" : "server.log.expired",
+        params: { player: p + 1 },
+      });
     if (r.pausedBy === p || r.game?.winner !== null) r.pausedBy = null;
     if (r.game) r.closed = r.seats.filter(Boolean).length < MIN_PLAYERS;
     this.resetReady(r);
@@ -281,6 +344,11 @@ export class Rooms {
         : [],
       players: r.seats.map((s, i) => ({
         name: s?.name ?? r.roundNames[i] ?? "空位",
+        ...((s?.nameMessage ?? r.roundNameMessages[i])
+          ? { nameMessage: s?.nameMessage ?? r.roundNameMessages[i] }
+          : !s && !r.roundNames[i]
+            ? { nameMessage: { key: "server.player.empty" } }
+            : {}),
         connected: !!s?.socket,
         count: g?.hands[i]?.length ?? 0,
         deadline: s?.deadline ?? null,
@@ -304,9 +372,11 @@ export class Rooms {
       roulette: active && !!g?.roulette && g.turn === p,
       winner: g?.winner ?? null,
       reason: g?.reason ?? "",
+      ...(g?.reasonMessage ? { reasonMessage: g.reasonMessage } : {}),
       pausedBy: r.pausedBy,
       disconnected: this.disconnected(r),
       log: g?.log ?? [],
+      logMessages: g?.logMessages ?? [],
       canCatch:
         active &&
         g!.vulnerable.some(
@@ -319,7 +389,11 @@ export class Rooms {
   debugSnapshot(socket: string, roundId?: string) {
     const { r } = this.find(socket);
     const selected = roundId ?? r.game?.roundId;
-    if (!selected) throw Error("对局尚未开始，暂无调试记录。");
+    if (!selected)
+      throw new GameError(
+        "server.error.noDebugRound",
+        "对局尚未开始，暂无调试记录。",
+      );
     return this.debug.export(
       r.id,
       selected,
@@ -363,6 +437,7 @@ export class Rooms {
   private startRound(r: Room) {
     let initialDeck: Card[] = [];
     r.roundNames = r.seats.map((seat) => seat!.name);
+    r.roundNameMessages = r.seats.map((seat) => seat!.nameMessage);
     r.game = newGame(
       r.round % r.seats.length,
       (cards) => {
@@ -396,7 +471,9 @@ export class Rooms {
       roulette,
       winner,
       reason,
+      reasonMessage,
       log,
+      logMessages,
       vulnerable,
     } = r.game;
     return structuredClone({
@@ -416,7 +493,9 @@ export class Rooms {
         roulette,
         winner,
         reason,
+        ...(reasonMessage ? { reasonMessage } : {}),
         log,
+        ...(logMessages ? { logMessages } : {}),
         vulnerable,
       },
       revision,
@@ -459,6 +538,7 @@ export class Rooms {
     accepted: boolean,
     error?: string,
     revision = r.revision,
+    message?: LocalizedMessage,
   ) {
     const after = this.debugState(r, revision);
     if (!after || !audit.before) return;
@@ -467,6 +547,7 @@ export class Rooms {
       at: this.timestamp(),
       accepted,
       ...(error ? { error } : {}),
+      ...(message ? { message } : {}),
       after,
     });
   }

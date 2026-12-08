@@ -1441,3 +1441,113 @@ body {
     display: none;
   }
 }
+
+/* English and Japanese labels can wrap without widening fixed game columns. */
+.game-screen .hand-heading > div,
+.game-screen .play-controls .button-row {
+  min-width: 0;
+}
+.game-screen .hand-heading h3 {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.game-screen .play-controls button,
+.game-screen .check-label {
+  min-width: 0;
+  white-space: normal;
+}
+.game-screen .play-controls .button-row {
+  flex-shrink: 1;
+}
+.game-screen .table-info .play-direction {
+  white-space: normal;
+  font-size: 10px;
+}
+.game-screen .multiplayer .opponent > div > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.game-screen .round-ready-list {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 650px) {
+  .game-screen header .language-select {
+    height: 36px;
+    min-height: 36px;
+  }
+  .game-screen header .sound-toggle {
+    width: 30px;
+    min-width: 30px;
+    padding: 4px;
+  }
+  .game-screen header .header-actions {
+    gap: 3px;
+  }
+  html:not([lang="zh-CN"]) .game-screen #pause {
+    max-width: 107px;
+    padding: 5px 6px;
+    font-size: 9px;
+    white-space: normal;
+    line-height: 1.25;
+  }
+  html:not([lang="zh-CN"]) .game-screen .play-controls:has(.penalty-action) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  html:not([lang="zh-CN"])
+    .game-screen
+    .play-controls:has(.penalty-action)
+    .check-label {
+    min-height: 25px;
+  }
+  html:not([lang="zh-CN"])
+    .game-screen
+    .play-controls:has(.penalty-action)
+    .button-row {
+    width: 100%;
+  }
+  html:not([lang="zh-CN"]) .game-screen .penalty-action {
+    flex: 1;
+    min-width: 0;
+  }
+  html:not([lang="zh-CN"]) .game-screen .penalty-outcome {
+    white-space: normal;
+  }
+  html:not([lang="zh-CN"]) .game-screen .hand-turn-tag {
+    max-width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+  }
+}
+@media (max-width: 420px) {
+  .game-screen header .compact {
+    padding-left: 5px;
+    padding-right: 5px;
+    font-size: 9px;
+  }
+  .game-screen header .brand .app-version {
+    font-size: 7px;
+  }
+}
+
+/* Card counts are game state: reserve their width before optional seat status. */
+.game-screen .opponent-info {
+  flex: 1;
+}
+.game-screen .opponent > .opponent-info > .opponent-summary {
+  display: flex;
+  min-width: 0;
+  gap: 2px;
+}
+.game-screen .opponent-count {
+  flex: none;
+  white-space: nowrap;
+}
+.game-screen .opponent-connection {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

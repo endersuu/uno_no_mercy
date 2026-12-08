@@ -2004,3 +2004,106 @@ dialog h2 {
     padding: 14px 7px;
   }
 }
+
+/* Language changes keep the same table and controls within reach. */
+.language-control {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  flex: none;
+}
+.language-select {
+  width: 100px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #fffef8;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.language-select:focus-visible {
+  outline: 2px solid #5f7e3e;
+  outline-offset: 2px;
+}
+.dialog-language-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#rules .dialog-head > [data-dialog-language] {
+  margin-left: auto;
+}
+#rules .dialog-head {
+  gap: 8px;
+}
+.sound-symbol {
+  display: none;
+}
+.sound-symbol::before {
+  content: "♪";
+}
+.sound-symbol[data-enabled="false"]::before {
+  content: "♩";
+}
+.rules-tabs button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.waiting .lobby-actions button {
+  white-space: normal;
+}
+@media (max-width: 650px) {
+  header .language-select {
+    width: 76px;
+    min-height: 36px;
+    padding: 4px;
+    font-size: 12px;
+  }
+  header .sound-label {
+    display: none;
+  }
+  header .sound-symbol {
+    display: inline;
+    font-size: 18px;
+  }
+  header .sound-toggle {
+    min-width: 32px;
+    padding-left: 7px;
+    padding-right: 7px;
+  }
+  header .header-actions {
+    gap: 4px;
+    min-width: 0;
+  }
+  .language-select {
+    font-size: 16px;
+  }
+  html:not([lang="zh-CN"]) .waiting h1 {
+    font-size: clamp(26px, 7vw, 36px);
+    letter-spacing: -1px;
+  }
+  html:not([lang="zh-CN"]) .landing h1 {
+    font-size: clamp(38px, 10vw, 60px);
+  }
+}
+@media (max-width: 420px) {
+  header .brand {
+    gap: 5px;
+  }
+  header .brand .app-version {
+    font-size: 7px;
+  }
+  header .language-select {
+    width: 68px;
+  }
+  header .header-actions .compact {
+    padding-left: 6px;
+    padding-right: 6px;
+    font-size: 9px;
+  }
+}

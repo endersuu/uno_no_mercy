@@ -1,8 +1,8 @@
 import { readyAndStart } from "./lobby";
 import { test, expect, type Page, type Browser } from "@playwright/test";
 async function pair(browser: Browser) {
-  const ca = await browser.newContext(),
-    cb = await browser.newContext();
+  const ca = await browser.newContext({ locale: "zh-CN" }),
+    cb = await browser.newContext({ locale: "zh-CN" });
   const a = await ca.newPage(),
     b = await cb.newPage();
   await a.goto("/");
