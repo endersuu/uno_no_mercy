@@ -288,6 +288,9 @@ body.game-screen {
   font-size: 11px;
   color: #5e7256;
 }
+.game-screen .hand-navigation[hidden] {
+  display: none;
+}
 .game-screen .hand-navigation button {
   min-width: 34px;
   min-height: 32px;

@@ -1,6 +1,10 @@
 import { readyAndStart } from "./lobby";
 import { build } from "esbuild";
 import { test, expect, type Page } from "@playwright/test";
+import {
+  UNO_VOICE_SAMPLE_COUNT,
+  UNO_VOICE_SAMPLE_RATE,
+} from "../../src/client/assets/uno-shout-data";
 
 test.use({
   viewport: { width: 390, height: 844 },
@@ -8,7 +12,7 @@ test.use({
   hasTouch: true,
 });
 
-test("touch release unlocks sound and the sound button recovers interrupted audio", async ({
+test("touch release unlocks sound, interruption updates the button, and explicit preview repairs audio", async ({
   page,
 }) => {
   await page.addInitScript(() => {
@@ -18,6 +22,7 @@ test("touch release unlocks sound and the sound button recovers interrupted audi
     w.audioResumes = [];
     w.audioStarts = 0;
     w.audioContexts = 0;
+    w.audioCloses = 0;
     // Model Safari's release-only permission, including resume calls that stay
     // pending when made too early. Use real Web Audio nodes for the preview.
     for (const type of [
@@ -44,6 +49,7 @@ test("touch release unlocks sound and the sound button recovers interrupted audi
         w.audioContexts++;
         w.interruptSound = () => {
           this.blocked = "interrupted" as AudioContextState;
+          this.dispatchEvent(new Event("statechange"));
         };
       }
       get state() {
@@ -55,6 +61,10 @@ test("touch release unlocks sound and the sound button recovers interrupted audi
           return new Promise<void>(() => {});
         this.blocked = null;
         return super.resume();
+      }
+      close() {
+        w.audioCloses++;
+        return super.close();
       }
     }
     w.AudioContext = TouchAudioContext;
@@ -83,10 +93,10 @@ test("touch release unlocks sound and the sound button recovers interrupted audi
   expect(resumes.length).toBeGreaterThan(0);
   expect(resumes).not.toContain("pointerdown");
 
-  // A return from a call/control centre can interrupt an existing context.
+  // System audio can interrupt a page that remains visible. The context event
+  // itself must refresh the control, without a visibilitychange or game render.
   await page.evaluate(() => {
     (window as any).interruptSound();
-    document.dispatchEvent(new Event("visibilitychange"));
   });
   await expect(sound).toHaveText("♪ 点此启用声音");
   await sound.tap();
@@ -114,6 +124,19 @@ test("touch release unlocks sound and the sound button recovers interrupted audi
   await expect
     .poll(() => page.evaluate(() => (window as any).audioStarts))
     .toBeGreaterThan(muted.starts);
+
+  // Ordinary gestures keep the same context. Only the user's explicit rules
+  // preview replaces it, even when its last reported state is running.
+  expect(await page.evaluate(() => (window as any).audioContexts)).toBe(1);
+  await page.locator("#open-rules").tap();
+  const beforeRepair = await page.evaluate(() => (window as any).audioStarts);
+  await page.locator("#preview-sound").tap();
+  await expect(sound).toHaveText("♪ 音效 开");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).audioStarts))
+    .toBeGreaterThan(beforeRepair);
+  expect(await page.evaluate(() => (window as any).audioContexts)).toBe(2);
+  expect(await page.evaluate(() => (window as any).audioCloses)).toBe(1);
 });
 
 test("phone viewport resize preserves deal and card landing sounds while pause cancels them", async ({
@@ -417,8 +440,10 @@ test("first UNO tap unlocks its voice on touch release and repeated taps respect
   const initial = await page.evaluate(() => (window as any).unoProbe);
   expect(initial.resumes).toContain("pointerdown");
   expect(initial.resumes).toContain("click");
-  expect(initial.durations[0]).toBeGreaterThan(0.5);
-  expect(initial.durations[0]).toBeLessThan(0.8);
+  expect(initial.durations[0]).toBeCloseTo(
+    UNO_VOICE_SAMPLE_COUNT / UNO_VOICE_SAMPLE_RATE,
+    6,
+  );
   await page.locator("#uno").tap();
   await page.locator("#uno").tap();
   await expect

@@ -818,6 +818,7 @@ function updateSoundButton() {
       : t("ui.soundUnmuteHint");
   }
 }
+gameAudio.subscribeState(updateSoundButton);
 
 function languageSelect() {
   const preference = getLanguagePreference();
@@ -974,7 +975,7 @@ function table(v: View) {
   <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
   <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
   ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
-  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
+  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
   <div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${canDeclareUno(latest ?? v)}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(canDeclareUno(latest ?? v) ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
   <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
 }
@@ -1156,9 +1157,15 @@ function renderHand() {
   const focusedCard = (document.activeElement as HTMLElement | null)?.dataset
     .card;
   const previousFirst = handPage * handPageSize;
-  const layout = layoutHand(hand, v.hand.length);
-  app.querySelector<HTMLElement>(".hand-navigation")!.hidden =
-    !layout.paginated;
+  const navigation = app.querySelector<HTMLElement>(".hand-navigation")!;
+  // Measure the full hand area first so the pager cannot create its own need
+  // for a second page. Reserve its height only when cards really overflow.
+  navigation.hidden = true;
+  let layout = layoutHand(hand, v.hand.length);
+  if (layout.paginated && v.hand.length > layout.pageSize) {
+    navigation.hidden = false;
+    layout = layoutHand(hand, v.hand.length);
+  }
   if (layout.pageSize !== handPageSize)
     handPage = Math.floor(previousFirst / layout.pageSize);
   handPageSize = layout.pageSize;
@@ -1512,7 +1519,7 @@ document.addEventListener("change", (event) => {
 });
 on("preview-sound", "click", async () => {
   gameAudio.setEnabled(true);
-  await gameAudio.preview();
+  await gameAudio.repairAndPreview();
   updateSoundButton();
   toast(gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"));
 });

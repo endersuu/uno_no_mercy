@@ -248,6 +248,13 @@ async function visitEveryCard(page: Page) {
   }
   for (let i = 0; i < 24; i++) {
     await assertBoardFits(page);
+    const visibleCount = await page.locator(".hand [data-card]").count();
+    const totalCount = Number(
+      await page.locator(".hand-heading h3 > span").innerText(),
+    );
+    if (visibleCount === totalCount)
+      await expect(page.locator(".hand-navigation")).toBeHidden();
+    else await expect(page.locator(".hand-navigation")).toBeVisible();
     for (const id of await page
       .locator(".hand [data-card]")
       .evaluateAll((cards) => cards.map((c) => c.getAttribute("data-card")!)))
@@ -1079,6 +1086,122 @@ for (const viewport of screens) {
     await assertBoardFits(page);
   });
 }
+test("single-page hands hide navigation and recover all cards after a later page shrinks or gains space", async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error" && /ResizeObserver/.test(message.text()))
+      errors.push(message.text());
+  });
+  const snapshot = (count: number, revision = 1): View => ({
+    ...denseSnapshot(count),
+    revision,
+    event: null,
+    penalty: 0,
+    lastPenalty: 0,
+    challenge: false,
+    canCatch: false,
+  });
+  let view = snapshot(6);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await denseGame(page, view);
+
+  async function expectSinglePage() {
+    await expect(page.locator(".hand [data-card]")).toHaveCount(
+      view.hand.length,
+    );
+    await expect(page.locator(".hand-navigation")).toBeHidden();
+    await assertBoardFits(page);
+    expect(
+      await page
+        .locator(".hand [data-card]")
+        .evaluateAll((cards) =>
+          cards.map((card) => card.getAttribute("data-card")),
+        ),
+    ).toEqual(view.hand.map((card) => card.id));
+    await expect(page.locator("#hand-prev")).toBeDisabled();
+    await expect(page.locator("#hand-next")).toBeDisabled();
+    await expect(page.locator(".hand-page-label")).toHaveAttribute(
+      "aria-label",
+      "第 1 组，共 1 组手牌",
+    );
+    const frames = await page.evaluate(async () => {
+      const samples: string[] = [];
+      // Observe consecutive layout deliveries, not an arbitrary wall-clock
+      // delay: hiding navigation must not provoke a show/hide resize loop.
+      for (let frame = 0; frame < 8; frame++) {
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+        const navigation =
+          document.querySelector<HTMLElement>(".hand-navigation")!;
+        samples.push(
+          JSON.stringify({
+            hidden: navigation.hidden,
+            navigation: navigation.getBoundingClientRect().toJSON(),
+            hand: document
+              .querySelector(".hand")!
+              .getBoundingClientRect()
+              .toJSON(),
+            cards: [
+              ...document.querySelectorAll<HTMLElement>(".hand [data-card]"),
+            ].map((card) => ({
+              id: card.dataset.card,
+              rect: card.getBoundingClientRect().toJSON(),
+            })),
+          }),
+        );
+      }
+      return samples;
+    });
+    expect(
+      new Set(frames.slice(2)).size,
+      "single-page geometry stays stable across resize deliveries",
+    ).toBe(1);
+    expect(errors).toEqual([]);
+  }
+  async function setHand(count: number) {
+    view = snapshot(count, view.revision + 1);
+    await page.evaluate(
+      (next) => (window as any).__setViewportState(next),
+      view,
+    );
+    await expect(page.locator("#app")).toHaveAttribute(
+      "data-revision",
+      String(view.revision),
+    );
+    await settled(page);
+  }
+  async function moveToLaterPage() {
+    await expect(page.locator(".hand-navigation")).toBeVisible();
+    await expect(page.locator("#hand-next")).toBeEnabled();
+    await page.locator("#hand-next").click();
+    await expect(page.locator("#hand-prev")).toBeEnabled();
+    await expect(page.locator(`[data-card="${view.hand[0].id}"]`)).toHaveCount(
+      0,
+    );
+    await assertBoardFits(page);
+  }
+
+  await expectSinglePage();
+  await page.screenshot({ path: "/tmp/uno-hand-single-page.png" });
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expectSinglePage();
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await setHand(24);
+  expect((await visitEveryCard(page)).size).toBe(24);
+  await expect(page.locator("#hand-prev")).toBeEnabled();
+  await setHand(2);
+  await expectSinglePage();
+
+  await setHand(24);
+  await moveToLaterPage();
+  await page.setViewportSize({ width: 1366, height: 1024 });
+  await expectSinglePage();
+});
 test("rotating a dense hand preserves all cards and keeps the round controls in view", async ({
   page,
 }) => {

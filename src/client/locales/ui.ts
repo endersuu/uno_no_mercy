@@ -24,8 +24,9 @@ const zh = {
   "ui.soundMuteHint": "音效已就绪；点击静音",
   "ui.soundActivateHint": "点击页面启用声音；也可在游戏规则中试听",
   "ui.soundUnmuteHint": "点击开启音效",
-  "ui.soundPreview": "♪ 试听音效",
-  "ui.soundPreviewDone": "已播放试听音效",
+  "ui.soundPreview": "♪ 恢复并试听音效",
+  "ui.soundPreviewDone":
+    "请确认是否听到提示音；若无声，请检查标签页静音、系统音量和输出设备。",
   "ui.soundUnavailable": "浏览器暂未启用声音，请检查标签页静音或系统音量。",
   "ui.homeEyebrow": "2–6 PLAYERS. ZERO MERCY.",
   "ui.homeTitle": "朋友局。",
@@ -276,8 +277,9 @@ const en = {
   "ui.soundActivateHint":
     "Select anywhere to enable sound, or try the sound preview in the rules",
   "ui.soundUnmuteHint": "Select to turn on sounds",
-  "ui.soundPreview": "♪ Try sounds",
-  "ui.soundPreviewDone": "Sound preview played",
+  "ui.soundPreview": "♪ Restore & test sound",
+  "ui.soundPreviewDone":
+    "Can you hear the test sound? If not, check the tab's mute setting, system volume, and output device.",
   "ui.soundUnavailable":
     "Sound is not enabled in your browser. Check whether the tab is muted and check your system volume.",
   "ui.homeEyebrow": "2–6 PLAYERS. ZERO MERCY.",
@@ -543,8 +545,9 @@ const ja = {
   "ui.soundActivateHint":
     "画面を押すと音が有効になります。ルール画面でも試聴できます",
   "ui.soundUnmuteHint": "押すと効果音が有効になります",
-  "ui.soundPreview": "♪ 効果音を試聴",
-  "ui.soundPreviewDone": "試聴用の効果音を再生しました",
+  "ui.soundPreview": "♪ 音を復旧して試聴",
+  "ui.soundPreviewDone":
+    "テスト音が聞こえるか確認してください。聞こえない場合は、タブのミュート、端末の音量と出力先を確認してください。",
   "ui.soundUnavailable":
     "ブラウザーで音が有効になっていません。タブのミュート設定や端末の音量を確認してください。",
   "ui.homeEyebrow": "2–6人対戦。容赦はゼロ。",

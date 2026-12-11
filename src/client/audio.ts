@@ -162,6 +162,7 @@ export class GameAudio {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
   private unlocking: Promise<void> | null = null;
+  private stateListeners = new Set<() => void>();
   private pending = new Set<symbol>();
   private active = new Set<StopCue>();
   private unoStop: StopCue | null = null;
@@ -180,6 +181,21 @@ export class GameAudio {
     return this.enabled && this.context?.state === "running";
   }
 
+  subscribeState(listener: () => void): () => void {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  }
+
+  private notifyState() {
+    for (const listener of this.stateListeners) {
+      try {
+        listener();
+      } catch {
+        // A UI subscriber must not prevent sound activation or cancellation.
+      }
+    }
+  }
+
   /** Gesture retries must reach resume() synchronously, even if an older call
    * is still blocked by autoplay policy. Never wait for audio to send a move. */
   async unlock(fromGesture = false): Promise<void> {
@@ -192,10 +208,16 @@ export class GameAudio {
           (window as Window & { webkitAudioContext?: typeof AudioContext })
             .webkitAudioContext;
         if (!AudioConstructor) return;
-        this.context = new AudioConstructor();
-        this.master = this.context.createGain();
+        if (this.context) this.context.onstatechange = null;
+        const context = new AudioConstructor();
+        this.context = context;
+        context.onstatechange = () => {
+          if (this.context === context) this.notifyState();
+        };
+        this.master = context.createGain();
         this.master.gain.value = this.enabled ? this.volume : 0;
-        this.master.connect(this.context.destination);
+        this.master.connect(context.destination);
+        this.notifyState();
       }
       // Safari can report "interrupted" when audio focus was temporarily lost.
       if (this.context.state !== "running") {
@@ -204,6 +226,7 @@ export class GameAudio {
         this.unlocking = operation;
         await operation;
         if (this.unlocking === operation) this.unlocking = null;
+        if (this.context === context) this.notifyState();
       }
     } catch {
       this.unlocking = null;
@@ -225,6 +248,7 @@ export class GameAudio {
       );
     }
     if (enabled) void this.unlock();
+    this.notifyState();
   }
 
   /** Flush both delayed resume callbacks and currently scheduled cue tails. */
@@ -245,6 +269,7 @@ export class GameAudio {
     const generation = this.generation;
     const requestedAt = Date.now();
     const unlocked = this.unlock(true);
+    const context = this.context;
     if (this.ready) {
       this.play("uno");
       return;
@@ -253,6 +278,7 @@ export class GameAudio {
       if (
         press === this.unoPress &&
         generation === this.generation &&
+        context === this.context &&
         Date.now() - requestedAt < 800
       )
         this.play("uno");
@@ -262,22 +288,55 @@ export class GameAudio {
   /** A short test cue makes enabling audio immediately observable to the user. */
   async preview() {
     const generation = this.generation;
-    await this.unlock(true);
-    if (generation === this.generation) this.play("turn");
+    const requestedAt = Date.now();
+    const unlocked = this.unlock(true);
+    const context = this.context;
+    await unlocked;
+    if (
+      generation === this.generation &&
+      context === this.context &&
+      Date.now() - requestedAt < 800
+    )
+      this.play("turn");
+  }
+
+  /** Explicit recovery for a context that reports running but produces no sound.
+   * Keep creation/resume inside the caller's gesture; closing the old device
+   * connection may finish later. Normal game gestures never replace a context. */
+  async repairAndPreview(): Promise<void> {
+    if (!this.enabled || document.hidden) return;
+    this.cancelPending();
+    const context = this.context;
+    const master = this.master;
+    if (context) context.onstatechange = null;
+    this.context = null;
+    this.master = null;
+    this.unlocking = null;
+    try {
+      master?.disconnect();
+    } catch {}
+    try {
+      if (context) void context.close().catch(() => {});
+    } catch {
+      // A failed or already closed context must not block the fresh instance.
+    }
+    this.notifyState();
+    await this.preview();
   }
 
   play(cue: Cue) {
     if (!this.enabled || document.hidden || !this.context || !this.master)
       return;
+    const context = this.context;
+    const master = this.master;
     const playNow = () => {
-      if (!this.ready || document.hidden || !this.context || !this.master)
-        return;
+      if (!this.ready || document.hidden || this.context !== context) return;
       try {
         if (cue === "uno" && this.unoStop) {
           this.unoStop(0.006);
           this.active.delete(this.unoStop);
         }
-        const stop = synthesize(this.context, this.master, cue);
+        const stop = synthesize(context, master, cue);
         if (cue === "uno") this.unoStop = stop;
         this.active.add(stop);
         setTimeout(() => {

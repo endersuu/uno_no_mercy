@@ -1,5 +1,11 @@
 import { test, expect } from "@playwright/test";
 import { build } from "esbuild";
+import {
+  UNO_VOICE_SAMPLE_COUNT,
+  UNO_VOICE_SAMPLE_RATE,
+} from "../../src/client/assets/uno-shout-data";
+
+const voiceDuration = UNO_VOICE_SAMPLE_COUNT / UNO_VOICE_SAMPLE_RATE;
 
 let audioBundle = "";
 test.beforeAll(async () => {
@@ -356,6 +362,241 @@ test("a new gesture retries a stuck resume, including interruptions and sound pr
   expect(result.previewStarts).toBeGreaterThan(0);
 });
 
+test("explicit repair replaces even a running context without replaying stale callbacks or changing mute", async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const param = () => ({
+      value: 0,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      exponentialRampToValueAtTime() {},
+      cancelScheduledValues() {},
+    });
+    const contexts: FakeContext[] = [];
+    let insideGesture = false;
+    let hidden = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+    class FakeContext {
+      // The first context reports running even if its output has failed.
+      state = contexts.length === 0 ? "running" : "suspended";
+      currentTime = 0;
+      destination = {};
+      onstatechange: (() => void) | null = null;
+      started = 0;
+      stopped = 0;
+      disconnected = 0;
+      buffers = 0;
+      closes = 0;
+      createdInGesture = insideGesture;
+      resumesInGesture: boolean[] = [];
+      resumes: (() => void)[] = [];
+      constructor() {
+        contexts.push(this);
+      }
+      resume() {
+        this.resumesInGesture.push(insideGesture);
+        return new Promise<void>((resolve) => this.resumes.push(resolve));
+      }
+      finishResume() {
+        this.state = "running";
+        this.onstatechange?.();
+        for (const resolve of this.resumes.splice(0)) resolve();
+      }
+      close() {
+        this.closes++;
+        // Closing a broken device connection must not delay the new gesture.
+        return new Promise<void>(() => {});
+      }
+      createGain() {
+        return {
+          connect() {},
+          disconnect: () => this.disconnected++,
+          gain: param(),
+        };
+      }
+      createOscillator() {
+        return {
+          connect() {},
+          disconnect() {},
+          frequency: param(),
+          start: () => this.started++,
+          stop: () => this.stopped++,
+        };
+      }
+      createBuffer(_channels: number, size: number) {
+        this.buffers++;
+        return { owner: this, getChannelData: () => new Float32Array(size) };
+      }
+      createBufferSource() {
+        const context = this;
+        return {
+          buffer: null as any,
+          connect() {},
+          disconnect() {},
+          start() {
+            if (this.buffer.owner !== context)
+              throw new Error("voice buffer belongs to the retired context");
+            context.started++;
+          },
+          stop: () => this.stopped++,
+        };
+      }
+    }
+    (window as any).AudioContext = FakeContext;
+    const newAudio = () => {
+      localStorage.removeItem("uno-audio");
+      return new (window as any).AudioUnderTest.GameAudio();
+    };
+    const settle = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const audio = newAudio();
+    let notifications = 0;
+    const unsubscribe = audio.subscribeState(() => notifications++);
+    await audio.unlock(true);
+    const original = contexts.at(-1)!;
+    audio.play("turn");
+    audio.pressUno();
+    const originalListener = original.onstatechange;
+    const originalReady = audio.ready;
+
+    // A pending preview, normal cue and local UNO must all become obsolete.
+    original.state = "interrupted";
+    original.onstatechange?.();
+    const oldPreview = audio.preview();
+    audio.play("turn");
+    audio.pressUno();
+    // The browser may report running again while its old resume is unresolved.
+    original.state = "running";
+    const stopsBeforeRepair = original.stopped;
+    insideGesture = true;
+    const repaired = audio.repairAndPreview();
+    insideGesture = false;
+    const replacement = contexts.at(-1)!;
+    const createdSynchronously = contexts.length === 2;
+    const detached = original.onstatechange === null;
+    const beforeOldEvent = notifications;
+    originalListener?.();
+    const staleEventIgnored = notifications === beforeOldEvent;
+    original.finishResume();
+    await oldPreview;
+    await settle();
+    const startsAfterOldCallbacks = replacement.started;
+    replacement.finishResume();
+    await repaired;
+    const repairStarts = replacement.started;
+    audio.pressUno();
+    const preferenceAfterRepair = localStorage.getItem("uno-audio");
+    await audio.unlock(true);
+    await audio.unlock(true);
+    const normalGesturesReuse = contexts.length === 2;
+
+    const beforeStateEvent = notifications;
+    replacement.state = "interrupted";
+    replacement.onstatechange?.();
+    const stateNotified = notifications > beforeStateEvent && !audio.ready;
+    unsubscribe();
+    const beforeUnsubscribeEvent = notifications;
+    replacement.finishResume();
+    const unsubscribed = notifications === beforeUnsubscribeEvent;
+
+    const cancelledStarts: Record<string, number> = {};
+    for (const reason of ["mute", "cancel", "hidden", "expired"]) {
+      const candidate = newAudio();
+      const now = Date.now;
+      let clock = 1000;
+      if (reason === "expired") Date.now = () => clock;
+      const operation = candidate.repairAndPreview();
+      const context = contexts.at(-1)!;
+      if (reason === "mute") candidate.setEnabled(false);
+      if (reason === "cancel") candidate.cancelPending();
+      if (reason === "hidden") hidden = true;
+      if (reason === "expired") clock += 900;
+      context.finishResume();
+      await operation;
+      cancelledStarts[reason] = context.started;
+      hidden = false;
+      Date.now = now;
+    }
+
+    const latest = newAudio();
+    const firstRepair = latest.repairAndPreview();
+    const first = contexts.at(-1)!;
+    const lastRepair = latest.repairAndPreview();
+    const last = contexts.at(-1)!;
+    first.finishResume();
+    await firstRepair;
+    last.finishResume();
+    await lastRepair;
+
+    latest.setEnabled(false);
+    const countBeforeMutedRepair = contexts.length;
+    const startsBeforeMutedRepair = last.started;
+    await latest.repairAndPreview();
+    const mutedRepairPreserved =
+      contexts.length === countBeforeMutedRepair &&
+      last.started === startsBeforeMutedRepair &&
+      !latest.enabled &&
+      localStorage.getItem("uno-audio") === "off";
+    delete (document as any).hidden;
+    return {
+      originalReady,
+      createdSynchronously,
+      createdInGesture: replacement.createdInGesture,
+      resumesInGesture: replacement.resumesInGesture,
+      closedOriginal: original.closes,
+      cancelledOriginalSources: original.stopped - stopsBeforeRepair,
+      disconnectedOriginal: original.disconnected,
+      originalVoiceBuffers: original.buffers,
+      replacementVoiceBuffers: replacement.buffers,
+      replacementVoiceStarted: replacement.started === repairStarts + 1,
+      detached,
+      staleEventIgnored,
+      startsAfterOldCallbacks,
+      repairStarts,
+      preferenceAfterRepair,
+      normalGesturesReuse,
+      stateNotified,
+      unsubscribed,
+      cancelledStarts,
+      supersededRepairStarts: first.started,
+      latestRepairStarts: last.started,
+      mutedRepairPreserved,
+    };
+  });
+  expect(result.originalReady).toBe(true);
+  expect(result.createdSynchronously).toBe(true);
+  expect(result.createdInGesture).toBe(true);
+  expect(result.resumesInGesture).toEqual([true]);
+  expect(result.closedOriginal).toBe(1);
+  expect(result.cancelledOriginalSources).toBe(3);
+  expect(result.disconnectedOriginal).toBeGreaterThan(0);
+  expect(result.detached).toBe(true);
+  expect(result.staleEventIgnored).toBe(true);
+  expect(result.startsAfterOldCallbacks).toBe(0);
+  expect(result.repairStarts).toBe(2);
+  expect(result.originalVoiceBuffers).toBe(1);
+  expect(result.replacementVoiceBuffers).toBe(1);
+  expect(result.replacementVoiceStarted).toBe(true);
+  expect(result.preferenceAfterRepair).toBeNull();
+  expect(result.normalGesturesReuse).toBe(true);
+  expect(result.stateNotified).toBe(true);
+  expect(result.unsubscribed).toBe(true);
+  expect(result.cancelledStarts).toEqual({
+    mute: 0,
+    cancel: 0,
+    hidden: 0,
+    expired: 0,
+  });
+  expect(result.supersededRepairStarts).toBe(0);
+  expect(result.latestRepairStarts).toBe(2);
+  expect(result.mutedRepairPreserved).toBe(true);
+});
+
 test("public card events route skip and swap independently from turn feedback, and opening is explicit", async ({
   page,
 }) => {
@@ -418,7 +659,7 @@ test("public card events route skip and swap independently from turn feedback, a
 test("UNO renders a short, unclipped two-syllable voice buffer instead of two electronic tones", async ({
   page,
 }) => {
-  const waveform = await page.evaluate(async () => {
+  const waveform = await page.evaluate(async (duration) => {
     const context = new OfflineAudioContext(1, 44100, 44100);
     let buffers = 0;
     let oscillators = 0;
@@ -462,18 +703,20 @@ test("UNO renders a short, unclipped two-syllable voice buffer instead of two el
       peak,
       onset: first / 44100,
       end: last / 44100,
-      uEnergy: rms(0.04, 0.18),
-      noEnergy: rms(0.25, 0.46),
-      after: rms(0.68, 0.95),
+      uEnergy: rms(duration * 0.08, duration * 0.3),
+      noEnergy: rms(duration * 0.45, duration * 0.75),
+      after: rms(duration + 0.025, 1),
       finite: samples.every(Number.isFinite),
     };
-  });
+  }, voiceDuration);
   expect(waveform.buffers).toBe(1);
   expect(waveform.oscillators).toBe(0);
   expect(waveform.finite).toBe(true);
   expect(waveform.onset).toBeLessThan(0.06);
-  expect(waveform.end).toBeGreaterThan(0.45);
-  expect(waveform.end).toBeLessThan(0.75);
+  expect(voiceDuration).toBeGreaterThanOrEqual(0.5);
+  expect(voiceDuration).toBeLessThan(0.95);
+  expect(waveform.end).toBeGreaterThan(voiceDuration * 0.7);
+  expect(waveform.end).toBeLessThan(voiceDuration + 0.02);
   expect(waveform.uEnergy).toBeGreaterThan(0.025);
   expect(waveform.noEnergy).toBeGreaterThan(0.025);
   expect(waveform.peak).toBeGreaterThan(0.2);
@@ -586,8 +829,7 @@ test("UNO first press is immediate and rapid presses replace the voice without f
   expect(result.resumeCalls).toBe(1);
   expect(result.network).toBe(0);
   expect(result.decodes).toBe(0);
-  expect(result.duration).toBeGreaterThan(0.5);
-  expect(result.duration).toBeLessThan(0.8);
+  expect(result.duration).toBeCloseTo(voiceDuration, 6);
 });
 
 test("UNO delayed permission keeps only the latest fresh tap and respects mute, reset and background", async ({
