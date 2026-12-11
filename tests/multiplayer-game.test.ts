@@ -360,7 +360,6 @@ for (const count of [2, 3, 4, 5, 6]) {
               type: "play",
               cardId: played.id,
               color: "blue",
-              uno: true,
               target: nextActivePlayer(g, p),
             });
           else act(g, p, { type: "draw" });

@@ -1,7 +1,13 @@
 import { expect, type Page } from "@playwright/test";
 import { build } from "esbuild";
 import { readFile } from "node:fs/promises";
-import type { View } from "../../src/shared/types";
+import type { Reply, RoomAction, View } from "../../src/shared/types";
+
+export interface FixtureCommand {
+  type: string;
+  revision: number;
+  action?: RoomAction;
+}
 
 let bundle:
   Promise<{ script: string; style: string; html: string }> | undefined;
@@ -39,6 +45,7 @@ async function fixtureBundle() {
                 timeout() { return socket; },
                 async emitWithAck(name, command) {
                   window.__viewportCommands.push(structuredClone(command));
+                  if (window.__viewportTransport) return window.__viewportTransport(name, command);
                   const action = command.action;
                   if (action?.type === 'pause' || action?.type === 'resume') {
                     view = { ...view, revision: view.revision + 1, pausedBy: action.type === 'pause' ? 0 : null };
@@ -73,12 +80,14 @@ export async function mountView(
   page: Page,
   view: View,
   safeArea?: { top: number; bottom: number },
+  transport?: (name: string, command: FixtureCommand) => Promise<Reply>,
 ) {
   const { script, style, html } = await fixtureBundle();
   await page.route("**/viewport-harness", (route) =>
     route.fulfill({ contentType: "text/html", body: html }),
   );
   await page.goto("/viewport-harness");
+  if (transport) await page.exposeFunction("__viewportTransport", transport);
   await page.addStyleTag({
     content: safeArea
       ? style.replace(

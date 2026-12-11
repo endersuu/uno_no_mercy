@@ -414,3 +414,307 @@ test("public card events route skip and swap independently from turn feedback, a
   expect(result.opening).toEqual(["flip"]);
   expect(result.unchangedSnapshot).toEqual([]);
 });
+
+test("UNO renders a short, unclipped two-syllable voice buffer instead of two electronic tones", async ({
+  page,
+}) => {
+  const waveform = await page.evaluate(async () => {
+    const context = new OfflineAudioContext(1, 44100, 44100);
+    let buffers = 0;
+    let oscillators = 0;
+    const createBufferSource = context.createBufferSource.bind(context);
+    const createOscillator = context.createOscillator.bind(context);
+    context.createBufferSource = () => {
+      buffers++;
+      return createBufferSource();
+    };
+    context.createOscillator = () => {
+      oscillators++;
+      return createOscillator();
+    };
+    (window as any).AudioUnderTest.synthesize(
+      context,
+      context.destination,
+      "uno",
+    );
+    const samples = (await context.startRendering()).getChannelData(0);
+    const rms = (from: number, to: number) => {
+      const start = Math.floor(from * 44100),
+        end = Math.floor(to * 44100);
+      let energy = 0;
+      for (let index = start; index < end; index++)
+        energy += samples[index] ** 2;
+      return Math.sqrt(energy / (end - start));
+    };
+    let first = -1,
+      last = -1,
+      peak = 0;
+    for (let index = 0; index < samples.length; index++) {
+      peak = Math.max(peak, Math.abs(samples[index]));
+      if (Math.abs(samples[index]) > 0.01) {
+        if (first < 0) first = index;
+        last = index;
+      }
+    }
+    return {
+      buffers,
+      oscillators,
+      peak,
+      onset: first / 44100,
+      end: last / 44100,
+      uEnergy: rms(0.04, 0.18),
+      noEnergy: rms(0.25, 0.46),
+      after: rms(0.68, 0.95),
+      finite: samples.every(Number.isFinite),
+    };
+  });
+  expect(waveform.buffers).toBe(1);
+  expect(waveform.oscillators).toBe(0);
+  expect(waveform.finite).toBe(true);
+  expect(waveform.onset).toBeLessThan(0.06);
+  expect(waveform.end).toBeGreaterThan(0.45);
+  expect(waveform.end).toBeLessThan(0.75);
+  expect(waveform.uEnergy).toBeGreaterThan(0.025);
+  expect(waveform.noEnergy).toBeGreaterThan(0.025);
+  expect(waveform.peak).toBeGreaterThan(0.2);
+  expect(waveform.peak).toBeLessThan(0.9);
+  expect(waveform.after).toBeLessThan(0.0001);
+});
+
+test("UNO first press is immediate and rapid presses replace the voice without fetch or codec decoding", async ({
+  page,
+}) => {
+  const result = await page.evaluate(() => {
+    const param = () => ({
+      value: 1,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      cancelScheduledValues() {},
+    });
+    const sources: {
+      started: boolean;
+      stops: number[];
+      length: number;
+      rate: number;
+    }[] = [];
+    let createdBuffers = 0,
+      resumeCalls = 0,
+      network = 0,
+      decodes = 0;
+    class Context {
+      state = "suspended";
+      currentTime = 0;
+      destination = {};
+      resume() {
+        resumeCalls++;
+        this.state = "running";
+        return Promise.resolve();
+      }
+      createGain() {
+        return { gain: param(), connect() {}, disconnect() {} };
+      }
+      createBuffer(_channels: number, length: number, rate: number) {
+        createdBuffers++;
+        const samples = new Float32Array(length);
+        return { length, sampleRate: rate, getChannelData: () => samples };
+      }
+      createBufferSource() {
+        const item = {
+          started: false,
+          stops: [] as number[],
+          length: 0,
+          rate: 0,
+        };
+        sources.push(item);
+        return {
+          buffer: null as any,
+          connect() {},
+          disconnect() {},
+          start() {
+            item.started = true;
+            item.length = this.buffer.length;
+            item.rate = this.buffer.sampleRate;
+          },
+          stop(at = 0) {
+            item.stops.push(at);
+          },
+        };
+      }
+      decodeAudioData() {
+        decodes++;
+        throw new Error("must not decode on tap");
+      }
+    }
+    (window as any).AudioContext = Context;
+    window.fetch = (() => {
+      network++;
+      throw new Error("must not fetch on tap");
+    }) as any;
+    localStorage.removeItem("uno-audio");
+    const audio = new (window as any).AudioUnderTest.GameAudio();
+    audio.pressUno();
+    const immediate = sources.filter((source) => source.started).length;
+    for (let index = 0; index < 20; index++) audio.pressUno();
+    const starts = sources.length;
+    const replaced = sources
+      .slice(0, -1)
+      .filter((source) =>
+        source.stops.some((time) => time > 0 && time <= 0.01),
+      ).length;
+    audio.setEnabled(false);
+    audio.pressUno();
+    const mutedStarts = sources.length;
+    return {
+      immediate,
+      starts,
+      replaced,
+      mutedStarts,
+      cancelledLast: sources.at(-1)!.stops.includes(0),
+      createdBuffers,
+      resumeCalls,
+      network,
+      decodes,
+      duration: sources[0].length / sources[0].rate,
+    };
+  });
+  expect(result.immediate).toBe(1);
+  expect(result.starts).toBe(21);
+  expect(result.replaced).toBe(20);
+  expect(result.mutedStarts).toBe(result.starts);
+  expect(result.cancelledLast).toBe(true);
+  expect(result.createdBuffers).toBe(1);
+  expect(result.resumeCalls).toBe(1);
+  expect(result.network).toBe(0);
+  expect(result.decodes).toBe(0);
+  expect(result.duration).toBeGreaterThan(0.5);
+  expect(result.duration).toBeLessThan(0.8);
+});
+
+test("UNO delayed permission keeps only the latest fresh tap and respects mute, reset and background", async ({
+  page,
+}) => {
+  const result = await page.evaluate(async () => {
+    const param = () => ({
+      value: 1,
+      setValueAtTime() {},
+      linearRampToValueAtTime() {},
+      cancelScheduledValues() {},
+    });
+    const contexts: Context[] = [];
+    class Context {
+      state = "suspended";
+      currentTime = 0;
+      destination = {};
+      starts = 0;
+      resumes: (() => void)[] = [];
+      constructor() {
+        contexts.push(this);
+      }
+      resume() {
+        return new Promise<void>((resolve) => this.resumes.push(resolve));
+      }
+      resolveAll() {
+        this.state = "running";
+        this.resumes.forEach((resolve) => resolve());
+      }
+      createGain() {
+        return { gain: param(), connect() {}, disconnect() {} };
+      }
+      createBuffer(_channels: number, length: number) {
+        return { getChannelData: () => new Float32Array(length) };
+      }
+      createBufferSource() {
+        return {
+          connect() {},
+          disconnect() {},
+          start: () => this.starts++,
+          stop() {},
+        };
+      }
+    }
+    (window as any).AudioContext = Context;
+    const make = () => {
+      localStorage.removeItem("uno-audio");
+      return new (window as any).AudioUnderTest.GameAudio();
+    };
+    const flush = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    const latest = make();
+    for (let index = 0; index < 3; index++) latest.pressUno();
+    const latestContext = contexts.at(-1)!;
+    latestContext.resolveAll();
+    await flush();
+    const muted = make();
+    muted.pressUno();
+    const mutedContext = contexts.at(-1)!;
+    muted.setEnabled(false);
+    mutedContext.resolveAll();
+    await flush();
+    const reset = make();
+    reset.pressUno();
+    const resetContext = contexts.at(-1)!;
+    reset.cancelPending();
+    resetContext.resolveAll();
+    await flush();
+    const stale = make();
+    const clock = Date.now;
+    let now = 100;
+    Date.now = () => now;
+    stale.pressUno();
+    const staleContext = contexts.at(-1)!;
+    now += 900;
+    staleContext.resolveAll();
+    await flush();
+    Date.now = clock;
+    const hidden = make();
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      value: true,
+    });
+    const contextsBeforeHiddenTap = contexts.length;
+    hidden.pressUno();
+    delete (document as any).hidden;
+    return {
+      latest: latestContext.starts,
+      retries: latestContext.resumes.length,
+      muted: mutedContext.starts,
+      reset: resetContext.starts,
+      stale: staleContext.starts,
+      hiddenCreatedContext: contexts.length !== contextsBeforeHiddenTap,
+    };
+  });
+  expect(result.latest).toBe(1);
+  expect(result.retries).toBe(3);
+  expect(result.muted).toBe(0);
+  expect(result.reset).toBe(0);
+  expect(result.stale).toBe(0);
+  expect(result.hiddenCreatedContext).toBe(false);
+});
+
+test("local UNO acknowledgement is silent while other players and play-time declarations use the voice", async ({
+  page,
+}) => {
+  const result = await page.evaluate(() => {
+    const audio = new (window as any).AudioUnderTest.GameAudio();
+    const cues: string[] = [];
+    audio.play = (cue: string) => cues.push(cue);
+    audio.event({ me: 0, event: { actor: 0, action: "uno" } });
+    const self = cues.splice(0);
+    audio.event({ me: 0, event: { actor: 4, action: "uno" } });
+    const remote = cues.splice(0);
+    audio.event({
+      me: 0,
+      event: { actor: 3, action: "play", declaredUno: true },
+    });
+    const onPlay = cues.splice(0);
+    audio.event({ me: 0, event: { actor: 3, action: "catch" } });
+    return { self, remote, onPlay, catchCue: cues };
+  });
+  expect(result.self).toEqual([]);
+  expect(result.remote).toEqual(["uno"]);
+  expect(result.onPlay).toEqual(["opponent-play", "uno"]);
+  expect(result.catchCue).toEqual(["success"]);
+});

@@ -539,7 +539,8 @@ test("UNO catch, declaration, and next action window", () => {
   assert.throws(() => act(g, 1, { type: "catch" }));
   const h = fixture();
   act(h, 0, { type: "play", cardId: h.hands[0][0].id, uno: true });
-  assert.equal(h.vulnerable[0], false);
+  assert.equal(h.vulnerable[0], true);
+  assert.equal(h.event!.declaredUno, false);
   const j = fixture();
   play(j, 0, j.hands[0][0]);
   act(j, 0, { type: "uno" });
@@ -570,7 +571,6 @@ test("120 complete simulated rounds maintain conservation and terminate", () => 
             type: "play",
             cardId: card.id,
             color: "blue",
-            uno: true,
           });
         else act(g, p, { type: "draw" });
       }

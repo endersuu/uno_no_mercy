@@ -1,4 +1,5 @@
 import { readyAndStart } from "./lobby";
+import { build } from "esbuild";
 import { test, expect, type Page } from "@playwright/test";
 
 test.use({
@@ -326,4 +327,115 @@ test("phone viewport resize preserves deal and card landing sounds while pause c
     await ca.close();
     await cb.close();
   }
+});
+
+test("first UNO tap unlocks its voice on touch release and repeated taps respect mute and cancellation", async ({
+  page,
+}) => {
+  const bundle = await build({
+    entryPoints: ["src/client/audio.ts"],
+    bundle: true,
+    write: false,
+    format: "iife",
+    globalName: "UnoTouchAudio",
+    platform: "browser",
+  });
+  await page.route("**/uno-touch-audio", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: '<!doctype html><html><body><button id="uno" style="width:150px;height:150px">UNO!</button></body></html>',
+    }),
+  );
+  await page.goto("/uno-touch-audio");
+  await page.evaluate(() => {
+    const w = window as any;
+    const NativeAudioContext = window.AudioContext;
+    let gesture = "";
+    w.unoProbe = {
+      resumes: [] as string[],
+      starts: 0,
+      stops: 0,
+      durations: [] as number[],
+    };
+    for (const type of ["pointerdown", "pointerup", "touchend", "click"])
+      document.addEventListener(
+        type,
+        () => {
+          gesture = type;
+          setTimeout(() => {
+            gesture = "";
+          }, 0);
+        },
+        { capture: true },
+      );
+    class TouchContext extends NativeAudioContext {
+      blocked = true;
+      get state(): AudioContextState {
+        return this.blocked ? "suspended" : super.state;
+      }
+      resume() {
+        w.unoProbe.resumes.push(gesture);
+        if (!["pointerup", "touchend", "click"].includes(gesture))
+          return new Promise<void>(() => {});
+        this.blocked = false;
+        return super.resume();
+      }
+    }
+    w.AudioContext = TouchContext;
+    const start = AudioBufferSourceNode.prototype.start;
+    const stop = AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.start = function (...args: any[]) {
+      w.unoProbe.starts++;
+      w.unoProbe.durations.push(this.buffer?.duration ?? 0);
+      return start.apply(this, args as [number]);
+    };
+    AudioBufferSourceNode.prototype.stop = function (...args: any[]) {
+      w.unoProbe.stops++;
+      return stop.apply(this, args as [number]);
+    };
+  });
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await page.evaluate(() => {
+    const w = window as any;
+    w.unoAudio = new w.UnoTouchAudio.GameAudio();
+    // An early request must not block the release-time retry, as on Safari.
+    document
+      .getElementById("uno")!
+      .addEventListener("pointerdown", () => void w.unoAudio.unlock());
+    document
+      .getElementById("uno")!
+      .addEventListener("click", () => w.unoAudio.pressUno());
+  });
+  await page.locator("#uno").tap();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).unoProbe.starts))
+    .toBe(1);
+  const initial = await page.evaluate(() => (window as any).unoProbe);
+  expect(initial.resumes).toContain("pointerdown");
+  expect(initial.resumes).toContain("click");
+  expect(initial.durations[0]).toBeGreaterThan(0.5);
+  expect(initial.durations[0]).toBeLessThan(0.8);
+  await page.locator("#uno").tap();
+  await page.locator("#uno").tap();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).unoProbe.starts))
+    .toBe(3);
+  expect(
+    await page.evaluate(() => (window as any).unoProbe.stops),
+  ).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => (window as any).unoAudio.setEnabled(false));
+  await page.locator("#uno").tap();
+  expect(await page.evaluate(() => (window as any).unoProbe.starts)).toBe(3);
+  await page.evaluate(() => (window as any).unoAudio.setEnabled(true));
+  await page.locator("#uno").tap();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).unoProbe.starts))
+    .toBe(4);
+  const beforeCancel = await page.evaluate(
+    () => (window as any).unoProbe.stops,
+  );
+  await page.evaluate(() => (window as any).unoAudio.cancelPending());
+  expect(
+    await page.evaluate(() => (window as any).unoProbe.stops),
+  ).toBeGreaterThan(beforeCancel);
 });

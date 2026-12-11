@@ -514,6 +514,7 @@ export class Rooms {
     if (action.type === "play") {
       if (typeof action.cardId === "string" && action.cardId.length <= 64)
         safe.cardId = action.cardId;
+      // Preserve an old client's request for debugging, not as a declaration.
       if (typeof action.uno === "boolean") safe.uno = action.uno;
     }
     if (

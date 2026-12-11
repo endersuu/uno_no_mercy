@@ -1,4 +1,5 @@
 import type { View } from "../shared/types";
+import { synthesizeUnoVoice } from "./uno-voice";
 
 export type Cue =
   | "play"
@@ -17,12 +18,15 @@ export type Cue =
   | "win"
   | "lose";
 
-/** Short, locally synthesized cues. Returns a stop function for interruptions. */
+type StopCue = (fadeOutSeconds?: number) => void;
+
+/** Local effects and the bundled original UNO voice; no remote audio service. */
 export function synthesize(
   context: BaseAudioContext,
   output: AudioNode,
   cue: Cue,
-): () => void {
+): StopCue {
+  if (cue === "uno") return synthesizeUnoVoice(context, output);
   const start = context.currentTime + 0.015;
   const sources = new Set<AudioScheduledSourceNode>();
 
@@ -128,9 +132,6 @@ export function synthesize(
     tone(310, 0, 0.25, 0.24, "triangle", 930);
     tone(930, 0.2, 0.25, 0.24, "triangle", 310);
     paper(0.39, 0.1, 0.25);
-  } else if (cue === "uno") {
-    tone(784, 0, 0.15, 0.28, "triangle");
-    tone(1046, 0.16, 0.25, 0.28, "triangle");
   } else if (cue === "success") {
     tone(523, 0, 0.14);
     tone(659, 0.12, 0.14);
@@ -162,7 +163,9 @@ export class GameAudio {
   private master: GainNode | null = null;
   private unlocking: Promise<void> | null = null;
   private pending = new Set<symbol>();
-  private active = new Set<() => void>();
+  private active = new Set<StopCue>();
+  private unoStop: StopCue | null = null;
+  private unoPress = 0;
   private generation = 0;
   private readonly volume = 0.7;
   enabled = true;
@@ -227,9 +230,33 @@ export class GameAudio {
   /** Flush both delayed resume callbacks and currently scheduled cue tails. */
   cancelPending() {
     this.generation++;
+    this.unoPress++;
     this.pending.clear();
     for (const stop of this.active) stop();
     this.active.clear();
+    this.unoStop = null;
+  }
+
+  /** Every physical UNO tap has local sound, independently of game legality.
+   * Call directly from the gesture so Safari can resume its audio context. */
+  pressUno(): void {
+    if (!this.enabled || document.hidden) return;
+    const press = ++this.unoPress;
+    const generation = this.generation;
+    const requestedAt = Date.now();
+    const unlocked = this.unlock(true);
+    if (this.ready) {
+      this.play("uno");
+      return;
+    }
+    void unlocked.then(() => {
+      if (
+        press === this.unoPress &&
+        generation === this.generation &&
+        Date.now() - requestedAt < 800
+      )
+        this.play("uno");
+    });
   }
 
   /** A short test cue makes enabling audio immediately observable to the user. */
@@ -246,9 +273,17 @@ export class GameAudio {
       if (!this.ready || document.hidden || !this.context || !this.master)
         return;
       try {
+        if (cue === "uno" && this.unoStop) {
+          this.unoStop(0.006);
+          this.active.delete(this.unoStop);
+        }
         const stop = synthesize(this.context, this.master, cue);
+        if (cue === "uno") this.unoStop = stop;
         this.active.add(stop);
-        setTimeout(() => this.active.delete(stop), 1500);
+        setTimeout(() => {
+          this.active.delete(stop);
+          if (this.unoStop === stop) this.unoStop = null;
+        }, 1500);
       } catch {}
     };
     if (this.context.state === "running") {
@@ -276,14 +311,17 @@ export class GameAudio {
   event(next: View) {
     const event = next.event;
     if (!event) return;
-    if (event.action === "play")
+    if (event.action === "play") {
       this.play(event.actor === next.me ? "play" : "opponent-play");
-    else if (event.action === "draw" || event.action === "roulette")
+      if (event.declaredUno) this.play("uno");
+    } else if (event.action === "draw" || event.action === "roulette")
       this.play("draw");
     else if (event.action === "challenge")
       this.play(event.challengeWon ? "success" : "failure");
-    else if (event.action === "uno" || event.action === "catch")
-      this.play("uno");
+    else if (event.action === "uno") {
+      // The local button already shouted before the server acknowledged it.
+      if (event.actor !== next.me) this.play("uno");
+    } else if (event.action === "catch") this.play("success");
   }
 
   /** Call when the action-card effect animation begins, after the card lands. */

@@ -30,6 +30,7 @@ export type Action =
       type: "play";
       cardId: string;
       color?: Color;
+      /** @deprecated Ignored. UNO must be declared with a separate uno action. */
       uno?: boolean;
       target?: number;
     }
@@ -90,6 +91,7 @@ export interface DebugAction {
   type: RoomAction["type"];
   cardId?: string;
   color?: Color;
+  /** Legacy requested flag, retained for auditing only; never declares UNO. */
   uno?: boolean;
   target?: number;
   ready?: boolean;

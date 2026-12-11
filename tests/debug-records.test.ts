@@ -156,7 +156,7 @@ test("illegal and stale actions include the rejection and unchanged state, while
   assert.equal(JSON.stringify(snapshot).includes("do-not-record"), false);
 });
 
-test("played cards, selected color, UNO choice and challenge draw result are preserved", (t) => {
+test("played cards, selected color, ignored legacy UNO flag and challenge draw result are preserved", (t) => {
   const { rooms, host, move } = setup(t);
   const game = rooms.rooms.get(host.room)!.game!;
   for (const [handIndex, predicate] of [
@@ -190,6 +190,7 @@ test("played cards, selected color, UNO choice and challenge draw result are pre
   });
   assert.deepEqual(play.before!.game.hands, before);
   assert.deepEqual(play.after.game.event!.card, played);
+  assert.equal(play.after.game.event!.declaredUno, false);
   assert.equal(play.after.game.color, "blue");
   assert.deepEqual(challenge.before, play.after);
   assert.equal(challenge.after.game.event!.challengeWon, true);

@@ -20,7 +20,7 @@ const zhCN = {
     "这是官方 No Mercy 之外的约定规则，适用于彩色 +4 和万能反转 +4。双人万能反转 +4 直接罚对手抽牌（官方双人规则为自己抽）。若出 +4 前，出牌者除该牌以外还持有原当前颜色且当时可出的牌，质疑成功，最后这张 +4 的出牌者承担全部累计罚抽；你抽 0 张，并继续回合，整笔罚抽清零。叠加时，替代牌也必须满足叠加要求，例如接 +4 时同色数字牌或 +2 不算。质疑失败，你抽累计罚抽数 +2 张并跳过回合，整笔罚抽同样清零。例如累计 12 张：质疑成功对方抽 12 张、你抽 0 张；失败你抽 14 张。选择叠加或接受罚抽，视为放弃此次质疑。服务器判定，不公开对方手牌。",
   "rules.uno.title": "07 / 记得喊 UNO",
   "rules.uno.body":
-    "剩一张牌时点击 UNO；也可以勾选「出牌时喊 UNO」。换手后剩一张同样需要喊。任意未淘汰对手若在下一次有效回合操作前抓到漏喊，你罚抽 2 张。多个人漏喊时，可以选择要抓的玩家。",
+    "出牌后只剩一张牌时，必须手动点击 UNO。交换或传递手牌后剩一张，也需要手动点击；无需等到自己的回合。任意未淘汰对手若在下一次有效回合操作前抓到漏喊，你罚抽 2 张。多个人漏喊时，可以选择要抓的玩家。",
   "rules.connection.title": "08 / 暂停、重连与离开",
   "rules.connection.body":
     "随时可查看本说明；仍在局中的玩家打开规则会暂停全桌，仅发起人可继续。未淘汰玩家断线时自动暂停，原浏览器原标签页在 5 分钟内可重连，手动暂停不会延长期限。主动离开或重连超时视为该玩家退出，其他人继续；只剩一人时获胜。淘汰玩家看规则或断线不会暂停全桌。房主离开后转交房主身份，空房自动销毁。",
@@ -114,7 +114,7 @@ const en = {
     "This house rule is not part of the official No Mercy rules. It applies to colored +4 and Wild Reverse +4. With two players, Wild Reverse +4 makes the opponent draw; the official two-player rule makes the player who played it draw instead. A challenge succeeds if, immediately before playing +4, that player held another card of the then-current color that was playable at that moment. The player who played the latest +4 draws the entire accumulated penalty; you draw 0, keep your turn, and the whole penalty is cleared. When stacking, the alternative card must also meet the stacking requirement: a number card of the same color or a +2 does not count when responding to +4. If the challenge fails, you draw the accumulated penalty plus 2 cards and lose your turn; the whole penalty is still cleared. For a total of 12: success makes the other player draw 12 and you draw 0; failure makes you draw 14. Stacking or accepting the penalty gives up this chance to challenge. The server checks the result without revealing the other player's hand.",
   "rules.uno.title": "07 / Remember to call UNO",
   "rules.uno.body":
-    "When you have one card left, select UNO; you can also enable UNO declaration when playing a card. You must call UNO after a hand swap leaves you with one card, too. If any opponent who has not been eliminated catches your missed call before the next valid turn action, you draw 2 cards. If several players missed their call, choose whom to catch.",
+    "After playing a card, if you have one card left, you must press UNO yourself. Do the same if swapping or passing hands leaves you with one card; you do not need to wait for your turn. If any opponent who has not been eliminated catches your missed call before the next valid turn action, you draw 2 cards. If several players missed their call, choose whom to catch.",
   "rules.connection.title": "08 / Pausing, reconnecting, and leaving",
   "rules.connection.body":
     "You can read these rules at any time. Opening them while you are still in the round pauses the whole table; only the player who paused can resume. A player who has not been eliminated disconnecting also pauses play. Reconnect in the same browser tab within 5 minutes; a manual pause does not extend that deadline. Leaving or missing the reconnect deadline removes that player from the round while the others continue; the last remaining player wins. An eliminated player opening the rules or disconnecting does not pause the table. If the host leaves, another player becomes host. Empty rooms are deleted automatically.",
@@ -209,7 +209,7 @@ const ja = {
     "これは公式のNo Mercyにはないハウスルールで、色付きの+4とワイルドリバース +4に適用されます。2人のとき、ワイルドリバース +4では相手がカードを引きます。公式の2人用ルールでは、出した本人が引きます。+4を出す直前に、その時点で有効だった色で、かつその時点で出せる別のカードを持っていた場合、チャレンジ成功です。最後の+4を出したプレイヤーが累積ペナルティの全枚数を引き、あなたは0枚で手番を続けます。累積ペナルティはすべて解除されます。重ね出し中は、別のカードも重ね出しの条件を満たす必要があります。例えば+4に重ねる場面では、同じ色の数字カードや+2は該当しません。チャレンジ失敗なら、あなたが累積枚数に2枚を加えて引き、手番を失います。この場合も累積ペナルティはすべて解除されます。合計12枚の場合、成功なら相手が12枚、あなたは0枚。失敗ならあなたが14枚引きます。重ね出し、またはペナルティを受け入れて引くことを選ぶと、そのチャレンジの機会を放棄します。判定はサーバーが行い、相手の手札は公開されません。",
   "rules.uno.title": "07 / UNO宣言を忘れずに",
   "rules.uno.body":
-    "手札が残り1枚になったらUNOを選びます。カードを出すときにUNOを宣言する設定も使えます。手札の交換後に1枚になった場合も宣言が必要です。次の有効な手番の操作が行われる前に、脱落していない相手から宣言忘れを指摘されると、2枚引きます。複数のプレイヤーが宣言を忘れた場合は、指摘する相手を選べます。",
+    "カードを出して手札が残り1枚になったら、自分でUNOボタンを押してください。手札の交換や受け渡しで1枚になった場合も同様です。自分の手番を待つ必要はありません。次の有効な手番の操作が行われる前に、脱落していない相手から宣言忘れを指摘されると、2枚引きます。複数のプレイヤーが宣言を忘れた場合は、指摘する相手を選べます。",
   "rules.connection.title": "08 / 一時停止・再接続・退出",
   "rules.connection.body":
     "この説明はいつでも読めます。まだラウンドに参加中のプレイヤーがルールを開くと全員の対戦が一時停止し、停止した本人だけが再開できます。脱落していないプレイヤーの接続が切れた場合も自動で一時停止します。同じブラウザーの同じタブから5分以内なら再接続できます。手動で一時停止しても期限は延びません。自分で退出した場合や再接続の期限を過ぎた場合は、そのプレイヤーがラウンドから抜け、ほかのプレイヤーは続行します。残り1人になれば勝ちです。脱落したプレイヤーがルールを開いたり接続が切れたりしても、全員の対戦は停止しません。ホストが退出すると別のプレイヤーにホストが引き継がれ、空のルームは自動で削除されます。",

@@ -56,8 +56,7 @@ const socket = io({
 let state: View | null = null,
   busy = false,
   online = false,
-  joining = false,
-  uno = false;
+  joining = false;
 let pending: Card | null = null;
 let colorRevision: number | null = null;
 let targetChoice: {
@@ -119,6 +118,26 @@ let resync = true;
 let feedback: Feedback | null = null;
 let freshCards = new Set<string>();
 let pendingAction: Action | null = null;
+interface PendingPlay {
+  room: string;
+  roundId: string | null;
+  revision: number;
+  actor: number;
+  cardId: string;
+  beforeEventId: number;
+  acceptedEventId: number | null;
+  acceptedHandId: string | null;
+  done: Promise<boolean>;
+  resolve: (accepted: boolean) => void;
+  unoPressed: boolean;
+  unoCanceled: boolean;
+}
+let pendingPlay: PendingPlay | null = null;
+let unoRequest: Promise<void> | null = null;
+let submittedUno: string | null = null;
+let unoPressCount = 0;
+let unoPressedAt = -Infinity;
+let unoVisualTimer: ReturnType<typeof setTimeout>;
 let toastTimer: ReturnType<typeof setTimeout>;
 let renderedLanguage = "";
 let renderedPreference = "";
@@ -127,10 +146,11 @@ function syncControls() {
   app.dataset.animating = String(presenting);
   updateTurnUI();
   syncDebugControls();
+  syncUnoButton();
   if (busy || presenting || recovery) {
     app
       .querySelectorAll<HTMLButtonElement>(
-        ".hand button, .hand-actions button, .hand-navigation button, .play-controls button, #rematch, #ready, #start-game, #entry button",
+        ".hand button, .hand-actions button:not(#uno), .hand-navigation button, .play-controls button:not(#uno), #rematch, #ready, #start-game, #entry button",
       )
       .forEach((el) => (el.disabled = true));
   }
@@ -164,6 +184,16 @@ function applyImmediately(
   v: View | null,
   audio: "cancel" | "preserve" = "cancel",
 ) {
+  if (
+    !v ||
+    !online ||
+    document.hidden ||
+    v.pausedBy !== null ||
+    v.disconnected ||
+    (pendingPlay &&
+      (v.room !== pendingPlay.room || v.roundId !== pendingPlay.roundId))
+  )
+    cancelPendingUno();
   generation++;
   motionAbort.abort();
   motionAbort = new AbortController();
@@ -250,7 +280,9 @@ async function presentQueue() {
   }
 }
 function receive(v: View) {
+  observePendingPlay(v);
   latest = v;
+  syncUnoButton();
   if (
     (targetChoice && targetChoice.revision !== v.revision) ||
     (colorRevision !== null && colorRevision !== v.revision)
@@ -363,16 +395,236 @@ async function action(a: RoomAction) {
     return false;
   if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
     pendingAction = a as Action;
-  const r = await command({
-    type: "action",
-    revision: ["pause", "resume"].includes(a.type)
-      ? (latest?.revision ?? state.revision)
-      : state.revision,
-    action: a,
+  let play: PendingPlay | null = null;
+  if (a.type === "play") {
+    let resolve!: PendingPlay["resolve"];
+    const done = new Promise<boolean>((complete) => {
+      resolve = complete;
+    });
+    if (pendingPlay) pendingPlay.unoCanceled = true;
+    play = {
+      room: state.room,
+      roundId: state.roundId,
+      revision: state.revision,
+      actor: state.me,
+      cardId: a.cardId,
+      beforeEventId: latest?.event?.id ?? state.event?.id ?? 0,
+      acceptedEventId: null,
+      acceptedHandId: null,
+      done,
+      resolve,
+      unoPressed: false,
+      unoCanceled: false,
+    };
+    pendingPlay = play;
+  }
+  let accepted = false;
+  try {
+    const r = await command({
+      type: "action",
+      revision: ["pause", "resume"].includes(a.type)
+        ? (latest?.revision ?? state.revision)
+        : state.revision,
+      action: a,
+    });
+    accepted = r.ok;
+    if (!r.ok) render();
+    return r.ok;
+  } finally {
+    pendingAction = null;
+    if (play) {
+      if (pendingPlay === play) pendingPlay = null;
+      play.resolve(accepted);
+    }
+  }
+}
+function canDeclareUno(v: View | null): boolean {
+  return (
+    !!v &&
+    v.phase === "playing" &&
+    v.hand.length === 1 &&
+    v.unoNeeded &&
+    !v.players[v.me].eliminated &&
+    v.pausedBy === null &&
+    !v.disconnected &&
+    online &&
+    socket.connected &&
+    !recovery
+  );
+}
+function cancelPendingUno() {
+  if (pendingPlay) pendingPlay.unoCanceled = true;
+}
+function observePendingPlay(v: View) {
+  const play = pendingPlay;
+  if (!play || play.unoCanceled) return;
+  if (
+    v.room !== play.room ||
+    v.roundId !== play.roundId ||
+    v.phase !== "playing" ||
+    v.pausedBy !== null ||
+    v.disconnected ||
+    v.closed ||
+    document.hidden
+  ) {
+    play.unoCanceled = true;
+    return;
+  }
+  const event = v.event;
+  if (
+    event?.action === "play" &&
+    event.actor === play.actor &&
+    event.card?.id === play.cardId
+  ) {
+    play.acceptedEventId = event.id;
+    play.acceptedHandId =
+      v.hand.length === 1 && v.unoNeeded ? v.hand[0].id : null;
+    if (!play.acceptedHandId) play.unoCanceled = true;
+  } else if (
+    event &&
+    event.id !== play.beforeEventId &&
+    event.id !== play.acceptedEventId &&
+    ["play", "draw", "challenge", "roulette"].includes(event.action)
+  ) {
+    // A later turn action closes this play's declaration window, even if a
+    // subsequent 0 or 7 happens to give this player a different single card.
+    play.unoCanceled = true;
+  }
+  if (
+    play.acceptedEventId !== null &&
+    (!v.unoNeeded ||
+      v.hand.length !== 1 ||
+      v.hand[0].id !== play.acceptedHandId)
+  )
+    play.unoCanceled = true;
+}
+function syncUnoButton() {
+  const button = app.querySelector<HTMLButtonElement>("#uno");
+  if (!button) return;
+  const needed = canDeclareUno(latest ?? state);
+  button.disabled = false;
+  button.dataset.needed = String(needed);
+  button.dataset.pressCount = String(unoPressCount);
+  button.title = t("ui.unoPressHint");
+  const hint = app.querySelector("#uno-hint");
+  if (hint)
+    hint.textContent = t(needed ? "ui.unoNeededHint" : "ui.unoShortHint");
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const duration = reduced ? 120 : 380;
+  const elapsed = performance.now() - unoPressedAt;
+  button.classList.toggle("is-pressed", elapsed < duration);
+  if (
+    elapsed >= duration ||
+    button.dataset.animatedPress === String(unoPressCount)
+  )
+    return;
+  button.dataset.animatedPress = String(unoPressCount);
+  const cap = button.querySelector<HTMLElement>(".uno-cap")!;
+  cap.getAnimations().forEach((animation) => animation.cancel());
+  const animation = cap.animate(
+    reduced
+      ? [{ transform: "translateY(6px)" }, { transform: "translateY(0)" }]
+      : [
+          { transform: "translateY(0) scale(1)", offset: 0 },
+          { transform: "translateY(9px) scale(.97)", offset: 0.18 },
+          { transform: "translateY(-4px) scale(1.035)", offset: 0.46 },
+          { transform: "translateY(2px) scale(.995)", offset: 0.7 },
+          { transform: "translateY(-1px) scale(1.01)", offset: 0.86 },
+          { transform: "translateY(0) scale(1)", offset: 1 },
+        ],
+    { duration, easing: "ease-out" },
+  );
+  // A state update can replace this node while the cap is bouncing. Resume at
+  // the same point instead of cutting off the press or starting it over.
+  animation.currentTime = Math.max(0, elapsed);
+  clearTimeout(unoVisualTimer);
+  unoVisualTimer = setTimeout(syncUnoButton, duration - elapsed + 5);
+}
+function declareUno() {
+  const v = latest ?? state;
+  if (!v || !canDeclareUno(v) || unoRequest) return;
+  const key = `${v.room}:${v.roundId}:${v.revision}`;
+  if (submittedUno === key) return;
+  submittedUno = key;
+  // This is deliberately separate from command(): a manual UNO call must not
+  // wait for card animation or disable the local sound button.
+  const request = (async () => {
+    try {
+      const reply = (await socket.timeout(6000).emitWithAck("command", {
+        type: "action",
+        revision: v.revision,
+        action: { type: "uno" },
+      })) as Reply;
+      if (!reply.ok) {
+        if (submittedUno === key) submittedUno = null;
+        const invalidated = [
+          "server.error.staleState",
+          "server.error.unoOneCard",
+          "server.error.roundFinished",
+          "server.error.notPlaying",
+          "server.error.eliminated",
+          "server.error.paused",
+          "server.error.spectator",
+          "server.error.roomClosed",
+          "server.error.notSeated",
+        ].includes(reply.message?.key ?? "");
+        if (
+          !invalidated &&
+          latest?.room === v.room &&
+          latest.roundId === v.roundId
+        )
+          toast(translateMessage(reply.message, t("ui.unoUnconfirmed")));
+      }
+      // Accepted state/events are the only confirmation. A catch or another
+      // accepted move may have closed the window, so stale rejections are quiet.
+    } catch {
+      if (submittedUno === key) submittedUno = null;
+      if (latest?.room === v.room && latest.roundId === v.roundId)
+        toast(t("ui.unoUnconfirmed"));
+    }
+  })();
+  unoRequest = request;
+  void request.finally(() => {
+    if (unoRequest === request) unoRequest = null;
   });
-  pendingAction = null;
-  if (!r.ok) render();
-  return r.ok;
+}
+function pressUno() {
+  gameAudio.pressUno();
+  unoPressCount++;
+  unoPressedAt = performance.now();
+  syncUnoButton();
+  const v = latest ?? state;
+  if (canDeclareUno(v)) {
+    declareUno();
+    return;
+  }
+  const play = pendingPlay;
+  if (
+    !play ||
+    play.unoPressed ||
+    play.unoCanceled ||
+    !v ||
+    v.room !== play.room ||
+    v.roundId !== play.roundId
+  )
+    return;
+  play.unoPressed = true;
+  // Only this already-sent play can fulfill this physical press. Never carry
+  // a tap over to a later play, a failed play, or the next round.
+  void play.done.then((accepted) => {
+    const current = latest ?? state;
+    if (
+      accepted &&
+      !play.unoCanceled &&
+      play.acceptedEventId !== null &&
+      play.acceptedHandId &&
+      current?.room === play.room &&
+      current.roundId === play.roundId &&
+      current.hand.length === 1 &&
+      current.hand[0].id === play.acceptedHandId
+    )
+      declareUno();
+  });
 }
 function syncDebugControls() {
   const exporting = !!debugRequest && debugRequest.room === state?.room;
@@ -722,8 +974,8 @@ function table(v: View) {
   <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
   <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
   ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
-  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}<button class="uno-button" id="uno" ${!canAct || me.count !== 1 ? "disabled" : ""}>UNO!</button></div><nav class="hand-navigation" aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
-  <div class="play-controls"><label class="check-label"><input id="auto-uno" type="checkbox" ${uno ? "checked" : ""} ${me.eliminated || ended ? "disabled" : ""}> ${tx("ui.autoUno")}</label><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
+  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
+  <div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${canDeclareUno(latest ?? v)}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(canDeclareUno(latest ?? v) ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
   <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
 }
 
@@ -821,16 +1073,13 @@ function render(force = false) {
       };
   });
   on("export-debug", "click", () => void exportDebug());
-  on("uno", "click", () => action({ type: "uno" }));
+  on("uno", "click", pressUno);
   on("catch", "click", () => {
     if (!state) return;
     chooseTargets(
       { type: "catch" },
       state.catchTargets ?? (state.canCatch ? [1 - state.me] : []),
     );
-  });
-  on("auto-uno", "change", (e) => {
-    uno = (e.target as HTMLInputElement).checked;
   });
   on("roulette", "click", () => chooseColor(null));
   on("copy-link", "click", async () => {
@@ -968,7 +1217,7 @@ function renderHand() {
       if (!c) return;
       if (c.kind === "number" && c.value === 7 && state!.hand.length > 1) {
         chooseTargets(
-          { type: "play", cardId: c.id, uno },
+          { type: "play", cardId: c.id },
           occupiedPlayers(state!)
             .filter((p) => p.seat !== state!.me && !p.eliminated)
             .map((p) => p.seat),
@@ -979,8 +1228,7 @@ function renderHand() {
         chooseColor(c);
         return;
       }
-      if (await action({ type: "play", cardId: c.id, uno })) {
-        uno = false;
+      if (await action({ type: "play", cardId: c.id })) {
         render();
       }
     }),
@@ -1049,6 +1297,7 @@ async function enter(
   }
 }
 async function openRules() {
+  cancelPendingUno();
   if (
     online &&
     state?.phase === "playing" &&
@@ -1080,7 +1329,6 @@ async function submitChosenAction(
   a: Extract<Action, { type: "play" | "catch" }>,
 ) {
   if (await action(a)) {
-    if (a.type === "play") uno = false;
     render();
   }
 }
@@ -1135,6 +1383,7 @@ on("target-options", "click", (event) => {
   void submitChosenAction({ ...choice.action, target });
 });
 async function leaveRoom() {
+  cancelPendingUno();
   if (busy) return;
   cancelRecovery();
   const r = await command({ type: "leave" });
@@ -1295,8 +1544,7 @@ on("color-options", "click", async (event) => {
     chosenCard = pending;
   closeChoices();
   if (chosenCard) {
-    if (await action({ type: "play", cardId: chosenCard.id, color, uno })) {
-      uno = false;
+    if (await action({ type: "play", cardId: chosenCard.id, color })) {
       render();
     }
   } else await action({ type: "roulette", color });

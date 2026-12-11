@@ -340,9 +340,7 @@ export function act(g: Game, p: number, a: Action): void {
     discarded:
       a.type === "play" && !swapped ? previousCount - g.hands[p].length : 0,
     ...(a.type === "challenge" ? { challengeWon } : {}),
-    declaredUno:
-      a.type === "uno" ||
-      (a.type === "play" && !!a.uno && g.hands[p].length === 1),
+    declaredUno: a.type === "uno",
     ...(effects.target === undefined ? {} : { target: effects.target }),
     ...(effects.swaps.length ? { swaps: effects.swaps } : {}),
     ...(effects.skipped.length ? { skipped: effects.skipped } : {}),
@@ -604,14 +602,8 @@ function applyAction(g: Game, p: number, a: Action): void {
           },
         );
       } else {
-        g.vulnerable[p] = g.hands[p].length === 1 && !a.uno;
-      }
-      if (a.uno && g.hands[p].length === 1) {
-        g.vulnerable[p] = false;
-        note(g, `玩家 ${p + 1} 喊了 UNO！`, {
-          key: "server.log.uno",
-          params: { player: p + 1 },
-        });
+        // Legacy play.uno never declares UNO; the player must act after playing.
+        g.vulnerable[p] = g.hands[p].length === 1;
       }
       if (card.kind === "skip") {
         effects.skipped.push(g.turn);

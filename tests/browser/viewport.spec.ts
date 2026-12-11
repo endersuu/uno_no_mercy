@@ -31,12 +31,12 @@ async function assertBoardFits(page: Page) {
       ".opponent",
       ".table-info",
       ".hand-heading",
-      ".play-controls",
+      ".play-controls > .button-row",
       ".play-controls .penalty-label",
       ".play-controls .penalty-outcome",
       "#pause",
       "#draw",
-      "#auto-uno",
+      "#uno",
       "#challenge",
       "#catch",
       ".hand .card",
@@ -261,6 +261,39 @@ async function visitEveryCard(page: Page) {
   }
   return ids;
 }
+
+/** A large physical UNO pad may require hand scrolling on a short screen.
+ * Keep a complete row readable, and require every enabled control to remain
+ * a real, unobstructed pointer target rather than imposing a pixel scroll cap.
+ */
+async function assertScrollableHandSpace(page: Page) {
+  const geometry = await page.evaluate(() => {
+    const hand = document.querySelector<HTMLElement>(".hand")!;
+    const rowHeight = Math.max(
+      ...[...hand.querySelectorAll<HTMLElement>("[data-card]")].map((node) => {
+        const card = node.getBoundingClientRect();
+        const caption = node.querySelector(".uno-action-label")?.getBoundingClientRect();
+        return Math.max(card.bottom, caption?.bottom ?? card.bottom) - card.top;
+      }),
+    );
+    const handBounds = hand.getBoundingClientRect();
+    const blocked = [...document.querySelectorAll<HTMLButtonElement>(
+      "#uno, #draw, #challenge, #catch, #rematch, #start-game, #pause",
+    )].flatMap((button) => {
+      const rect = button.getBoundingClientRect();
+      if (!rect.width || !rect.height) return [button.id];
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      const overlapsHand = Math.min(rect.right, handBounds.right) - Math.max(rect.left, handBounds.left) > 1 &&
+        Math.min(rect.bottom, handBounds.bottom) - Math.max(rect.top, handBounds.top) > 1;
+      return !hit || !button.contains(hit) || overlapsHand ? [button.id] : [];
+    });
+    return { viewport: `${innerWidth}x${innerHeight}`, cards: hand.children.length,
+      handHeight: hand.clientHeight, rowHeight, scrollRange: hand.scrollHeight - hand.clientHeight, blocked };
+  });
+  expect(geometry.handHeight, JSON.stringify(geometry)).toBeGreaterThanOrEqual(geometry.rowHeight - 1);
+  expect(geometry.blocked, JSON.stringify(geometry)).toEqual([]);
+  console.info("Hand scroll geometry:", JSON.stringify(geometry));
+}
 async function pair(
   browser: Browser,
   viewport: { width: number; height: number },
@@ -355,18 +388,14 @@ for (const viewport of [
   { width: 402, height: 700 },
   { width: 440, height: 740 },
 ]) {
-  test(`portrait browser controls at ${viewport.width}x${viewport.height} keep all 30 cards reachable with only a short hand scroll`, async ({
+  test(`portrait browser controls at ${viewport.width}x${viewport.height} keep every card fully reachable in the hand scroll area`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
     await denseGame(page, denseSnapshot(30));
     await expect(page.locator(".hand [data-card]")).toHaveCount(30);
     await expect(page.locator(".hand-navigation")).toBeHidden();
-    const hand = await page.locator(".hand").evaluate((node) => ({
-      overflow: node.scrollHeight - node.clientHeight,
-      row: node.firstElementChild!.getBoundingClientRect().height + 10,
-    }));
-    expect(hand.overflow).toBeLessThanOrEqual(hand.row + 2);
+    await assertScrollableHandSpace(page);
     expect((await visitEveryCard(page)).size).toBe(30);
     await page.screenshot({
       path: `/tmp/uno-portrait-${viewport.width}x${viewport.height}-30.png`,
@@ -396,11 +425,10 @@ test("portrait safe-area padding keeps 24 and 30 cards and their controls reacha
     await expect(page.locator(".hand [data-card]")).toHaveCount(count);
     await expect(page.locator(".hand-navigation")).toBeHidden();
     const bounds = await page.evaluate(() => {
-      const hand = document.querySelector<HTMLElement>(".hand")!;
       const style = getComputedStyle(document.body);
       const controls = Array.from(
         document.querySelectorAll<HTMLElement>(
-          "#pause, #draw, #challenge, #catch, #rematch, .play-controls",
+          "#pause, #draw, #challenge, #catch, #rematch, #uno, .play-controls",
         ),
       ).map((node) => {
         const rect = node.getBoundingClientRect();
@@ -413,13 +441,12 @@ test("portrait safe-area padding keeps 24 and 30 cards and their controls reacha
       return {
         top: style.paddingTop,
         bottom: style.paddingBottom,
-        handOverflow: hand.scrollHeight - hand.clientHeight,
         controls,
       };
     });
     expect(bounds.top).toBe("62px");
     expect(bounds.bottom).toBe("34px");
-    expect(bounds.handOverflow).toBeLessThanOrEqual(1);
+    await assertScrollableHandSpace(page);
     for (const control of bounds.controls) {
       expect(control.top, control.id).toBeGreaterThanOrEqual(safeArea.top);
       expect(control.bottom, control.id).toBeLessThanOrEqual(
@@ -601,7 +628,7 @@ function denseSnapshot(count = 24): View {
       drawn: [0, 0],
       swapped: false,
       discarded: 1,
-      declaredUno: true,
+      declaredUno: false,
     },
     me: 0,
     players: [
@@ -634,7 +661,7 @@ function denseSnapshot(count = 24): View {
     reason: "",
     pausedBy: null,
     disconnected: false,
-    log: ["对方喊了 UNO"],
+    log: ["对方打出红色抽四"],
     canCatch: true,
     unoNeeded: false,
     closed: false,
