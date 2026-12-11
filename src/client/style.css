@@ -2029,15 +2029,6 @@ dialog h2 {
   outline: 2px solid #5f7e3e;
   outline-offset: 2px;
 }
-.dialog-language-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-#rules .dialog-head > [data-dialog-language] {
-  margin-left: auto;
-}
 #rules .dialog-head {
   gap: 8px;
 }

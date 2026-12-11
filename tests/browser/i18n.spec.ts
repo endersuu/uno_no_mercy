@@ -24,6 +24,23 @@ async function expectLanguage(page: Page, language: Language) {
   await expect(page.locator("#open-rules")).toHaveText(copy[language].rules);
 }
 
+async function expectInheritedDialog(page: Page, id: string) {
+  await expect(page.locator(`#${id}`)).toBeVisible();
+  await expect(page.locator("dialog select")).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page.evaluate((id) => {
+        const focused = document.activeElement;
+        return {
+          inDialog:
+            !!focused && !!document.getElementById(id)?.contains(focused),
+          isLanguageControl: !!focused?.matches("select, .language-select"),
+        };
+      }, id),
+    )
+    .toEqual({ inDialog: true, isLanguageControl: false });
+}
+
 for (const [languages, expected] of [
   [["zh-TW", "en-US"], "zh-CN"],
   [["en-GB", "ja-JP"], "en"],
@@ -104,7 +121,7 @@ for (const language of ["en", "ja"] as const) {
         copy[language].create,
       );
       await page.locator("#open-rules").click();
-      await expect(page.locator("#rules")).toBeVisible();
+      await expectInheritedDialog(page, "rules");
       await expect(page.locator("#rules-done")).toHaveText(copy[language].done);
       await expect(page.locator("#rules-content")).toContainText("25");
       await expect(page.locator("#rules-content")).toContainText(
@@ -447,14 +464,16 @@ for (const language of ["en", "ja"] as const) {
   });
 }
 
-test("i18n changing language translates historical effects and preserves open rules and target dialogs", async ({
+test("i18n dialogs inherit the main language without language controls or picker focus", async ({
   page,
 }) => {
   const view = multilingualView(2);
   view.penalty = 0;
   view.lastPenalty = 0;
   view.challenge = false;
-  view.playable = [view.hand[0].id];
+  view.hand[1] = { id: view.hand[1].id, kind: "wild6", color: null };
+  view.playable = view.hand.map((card) => card.id);
+  await page.setViewportSize({ width: 390, height: 844 });
   await mountView(page, view);
   await page.locator("#language-select").selectOption("en");
   await expectLanguage(page, "en");
@@ -466,21 +485,69 @@ test("i18n changing language translates historical effects and preserves open ru
   await expect(page.locator(".activity ol")).toContainText("スキップ");
   await expect(page.locator(".activity ol")).toContainText("Guest 4");
   await page.locator(".activity summary").click();
-  await page.locator("#pause").click();
-  await expect(page.locator("#rules")).toBeVisible();
-  await page.locator("#rules-language").selectOption("en");
-  await expectLanguage(page, "en");
-  await expect(page.locator("#rules")).toBeVisible();
-  await expect(page.locator("#rules-content")).toContainText(/stack/i);
-  await page.locator("#rules-done").click();
-  await page.locator("#resume").click();
+
+  for (const language of ["zh-CN", "en", "ja"] as const) {
+    await page.locator("#language-select").selectOption(language);
+    await expectLanguage(page, language);
+    await page.locator("#pause").click();
+    await expectInheritedDialog(page, "rules");
+    await expect(page.locator("#rules-done")).toHaveText(copy[language].done);
+    await expect(page.locator("#rules-content")).toContainText(
+      language === "zh-CN"
+        ? /叠加/
+        : language === "en"
+          ? /stack/i
+          : /重ね|スタック|累積/,
+    );
+    if (language === "zh-CN")
+      await page.screenshot({ path: "/tmp/uno-dialog-rules.png" });
+    await page.locator("#rules-done").click();
+    await page.locator("#resume").click();
+    await expect(page.locator(".pause-banner")).toHaveCount(0);
+
+    await page.locator(`[data-card="${view.hand[1].id}"]`).click();
+    await expectInheritedDialog(page, "colors");
+    await expect(page.locator("#color-title")).toContainText(
+      language === "en" ? /color/i : /色/,
+    );
+    await expect(page.locator('#colors [data-color="red"]')).toContainText(
+      language === "zh-CN" ? /红/ : language === "en" ? /red/i : /赤/,
+    );
+    if (language === "zh-CN")
+      await page.screenshot({ path: "/tmp/uno-dialog-colors.png" });
+    await page.locator("#cancel-color").click();
+
+    await page.locator(`[data-card="${view.hand[0].id}"]`).click();
+    await expectInheritedDialog(page, "targets");
+    await expect(page.locator("#targets [data-target]")).toHaveCount(5);
+    await expect(page.locator("#target-title")).toContainText(
+      language === "zh-CN"
+        ? /交换|玩家/
+        : language === "en"
+          ? /swap|player/i
+          : /交換|プレイヤー/,
+    );
+    await page.locator("#cancel-target").click();
+
+    await page.locator("#leave-room").click();
+    await expectInheritedDialog(page, "leave");
+    await expect(page.locator("#leave h2")).toContainText(
+      language === "zh-CN"
+        ? /离开/
+        : language === "en"
+          ? /leave.*round/i
+          : /ラウンド.*退出/,
+    );
+    await page.locator("#stay").click();
+    await expectLanguage(page, language);
+    await expect(page.locator("#language-select")).toHaveValue(language);
+    expect(
+      await page.evaluate(() => localStorage.getItem("uno-language")),
+    ).toBe(language);
+  }
+
   await page.locator(`[data-card="${view.hand[0].id}"]`).click();
-  await expect(page.locator("#targets")).toBeVisible();
-  await expect(page.locator("#targets [data-target]")).toHaveCount(5);
-  await page.locator("#targets-language").selectOption("ja");
-  await expectLanguage(page, "ja");
-  await expect(page.locator("#targets")).toBeVisible();
-  await expect(page.locator("#target-title")).toContainText(/交換|プレイヤー/);
+  await expectInheritedDialog(page, "targets");
   await page.locator('#targets [data-target="3"]').click();
   await expect
     .poll(() =>

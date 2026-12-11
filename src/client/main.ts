@@ -819,9 +819,9 @@ function updateSoundButton() {
   }
 }
 
-function languageSelect(id = "language-select") {
+function languageSelect() {
   const preference = getLanguagePreference();
-  return `<label class="language-control"><span class="sr-only">${tx("ui.language")}</span><select id="${id}" class="language-select" aria-label="${tx("ui.language")}">${[
+  return `<label class="language-control"><span class="sr-only">${tx("ui.language")}</span><select id="language-select" class="language-select" aria-label="${tx("ui.language")}">${[
     ["auto", t("ui.languageAuto")],
     ["zh-CN", "中文"],
     ["en", "English"],
@@ -1447,14 +1447,6 @@ function renderDialogs() {
   document
     .querySelectorAll<HTMLElement>("[data-i18n-aria]")
     .forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nAria!)));
-  document
-    .querySelectorAll<HTMLElement>("[data-dialog-language]")
-    .forEach(
-      (el) =>
-        (el.innerHTML = languageSelect(
-          `${el.dataset.dialogLanguage}-language`,
-        )),
-    );
   document.querySelector("#rules-content")!.innerHTML = `
     <div class="rules-tabs" role="tablist" aria-label="${tx("ui.rulesTabs")}">
       <button id="cards-tab" role="tab" aria-selected="true" aria-controls="cards-panel">${tx("ui.cardGuideTab")}</button>
@@ -1512,10 +1504,7 @@ function renderDialogs() {
 }
 document.addEventListener("change", (event) => {
   const select = event.target;
-  if (
-    !(select instanceof HTMLSelectElement) ||
-    !select.matches(".language-select")
-  )
+  if (!(select instanceof HTMLSelectElement) || select.id !== "language-select")
     return;
   const preference = select.value as LanguagePreference;
   if (!["auto", "zh-CN", "en", "ja"].includes(preference)) return;
