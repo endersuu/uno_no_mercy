@@ -302,13 +302,17 @@ test("phone viewport resize preserves deal and card landing sounds while pause c
       )
       .toBe(true);
 
-    const pausing = await playableSeat();
+    const pauseActor = await playableSeat();
+    const pausing = pauseActor === a ? b : a;
+    // Pause from the observer while the opponent's card sound is playing. The
+    // acting client may receive the state/audio before its own command ACK.
+    await expect(pausing.locator("#app")).not.toHaveClass(/is-pending/);
     const pauseMarker = await pausing.evaluate(() => {
       const p = (window as any).audioProbe;
       p.pauseArmed = true;
       return p.sources.length;
     });
-    await play(pausing);
+    await play(pauseActor);
     await expect(pausing.locator("#rules")).toBeVisible();
     await expect
       .poll(
