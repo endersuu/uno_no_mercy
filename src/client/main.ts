@@ -3,48 +3,76 @@ import { createRecovery } from "./recovery";
 import { createCommands } from "./commands";
 import { createDebugExport } from "./debug-export";
 import type { View, Reply } from "../shared/types";
-import { createDialogs } from "./dialogs";
-import { esc, tx, playerName, occupiedPlayers, on } from "./ui";
 import * as selectors from "./selectors";
-import {
-  t,
-  getLocale,
-  getLanguagePreference,
-  setLanguagePreference,
-  colorName,
-  translateMessage,
-  type LanguagePreference,
-} from "./i18n";
+import { t, getLocale, translateMessage } from "./i18n";
+import { createRenderer, type RenderState } from "./renderer";
 import { gameAudio } from "./audio";
-import { cardMarkup, cardLabel } from "./cards";
-import { activityMarkup, describeActivity } from "./activity";
 import { collectAnalytics } from "./analytics";
 import "./style.css";
 import "./feedback.css";
 import "./viewport.css";
-import { createHand } from "./hand";
 import {
   cancelMotion,
   describeEvent,
   settle,
   opening,
   transition,
-  type Feedback,
 } from "./motion";
-declare const __APP_VERSION__: string;
-declare const __BUILD_COMMIT__: string;
-// Direct esbuild fixtures do not use Vite's build-time metadata.
-const appVersion =
-  typeof __APP_VERSION__ === "string" ? `v${__APP_VERSION__}` : null;
-const buildCommit =
-  typeof __BUILD_COMMIT__ === "string" ? __BUILD_COMMIT__ : "local";
+
 const app = document.querySelector<HTMLDivElement>("#app")!;
-const announcement = document.createElement("div");
-announcement.id = "game-announcement";
-announcement.className = "sr-only";
-announcement.setAttribute("role", "status");
-announcement.setAttribute("aria-live", "polite");
-document.body.append(announcement);
+
+function readScreen(): RenderState {
+  return {
+    view: state,
+    ...controlFlags(),
+    pendingAction: commands.pendingAction,
+    roundOpening,
+    freshCards,
+    unoNeeded: canDeclareUno(latest ?? state),
+    exporting: debugExport.exporting,
+    get selectedRound() {
+      return state ? debugExport.selectedRound(state) : undefined;
+    },
+    get invitedRoom() {
+      return session.room;
+    },
+    get nickname() {
+      return session.name;
+    },
+    sound: { enabled: gameAudio.enabled, ready: gameAudio.ready },
+  };
+}
+
+const ui = createRenderer(app, readScreen, {
+  action,
+  pressUno,
+  cancelPendingUno,
+  enter: (name) => session.enter(name),
+  newRoom: () => session.newRoom(),
+  leave: (room) => session.leave(room),
+  selectRound: (roundId) => debugExport.select(roundId),
+  download: (roundId) => debugExport.download(roundId),
+  toggleSound() {
+    if (gameAudio.enabled && !gameAudio.ready) {
+      void gameAudio.preview().then(updateSoundButton);
+      return;
+    }
+    gameAudio.setEnabled(!gameAudio.enabled);
+    updateSoundButton();
+    if (gameAudio.enabled) void gameAudio.preview().then(updateSoundButton);
+  },
+  async previewSound() {
+    gameAudio.setEnabled(true);
+    await gameAudio.repairAndPreview();
+    updateSoundButton();
+    toast(
+      gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"),
+    );
+  },
+});
+
+const { render, toast, syncControls, syncDebugControls, updateSoundButton } =
+  ui;
 const transport = createTransport(collectAnalytics(), {
   connect: () => session.connect(),
   disconnect: () => session.disconnect(),
@@ -110,29 +138,10 @@ function setDisplayed(view: View | null) {
 let presenting = false;
 let queue: { view: View; opening: boolean }[] = [];
 let roundOpening = false;
-const dialogs = createDialogs(() => ({ view: state, ...controlFlags() }), {
-  action,
-  render,
-  cancelPendingUno,
-  leave: session.leave,
-  async previewSound() {
-    gameAudio.setEnabled(true);
-    await gameAudio.repairAndPreview();
-    updateSoundButton();
-    toast(
-      gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"),
-    );
-  },
-});
-const hand = createHand(
-  app,
-  () => ({ view: state, ...controlFlags(), freshCards }),
-  dialogs.playCard,
-);
+
 let latest: View | null = null;
 let generation = 0;
 let motionAbort = new AbortController();
-let feedback: Feedback | null = null;
 let freshCards = new Set<string>();
 interface PendingPlay {
   room: string;
@@ -151,52 +160,7 @@ interface PendingPlay {
 let pendingPlay: PendingPlay | null = null;
 let unoRequest: Promise<void> | null = null;
 let submittedUno: string | null = null;
-let unoPressCount = 0;
-let unoPressedAt = -Infinity;
-let unoVisualTimer: ReturnType<typeof setTimeout>;
-let toastTimer: ReturnType<typeof setTimeout>;
-let renderedLanguage = "";
-let renderedPreference = "";
-function syncControls() {
-  const { busy, pendingAction } = commands;
-  app.classList.toggle("is-pending", busy);
-  app.dataset.animating = String(presenting);
-  updateTurnUI();
-  syncDebugControls();
-  syncUnoButton();
-  if (busy || presenting || session.recovering) {
-    app
-      .querySelectorAll<HTMLButtonElement>(
-        ".hand button, .hand-actions button:not(#uno), .hand-navigation button, .play-controls button:not(#uno), #rematch, #ready, #start-game, #entry button",
-      )
-      .forEach((el) => (el.disabled = true));
-  }
-  const status = app.querySelector(".table-status");
-  if (status && busy && pendingAction)
-    status.textContent =
-      pendingAction.type === "play"
-        ? t("ui.actionPlaying")
-        : pendingAction.type === "draw"
-          ? t("ui.actionDrawing")
-          : pendingAction.type === "challenge"
-            ? t("ui.actionChallenge")
-            : t("ui.actionPending");
-  if (pendingAction?.type === "play")
-    app
-      .querySelector(`[data-card="${pendingAction.cardId}"]`)
-      ?.classList.add("pending-card");
-}
-function announce(message: Feedback) {
-  feedback = message;
-  const box = app.querySelector<HTMLElement>(".action-receipt");
-  if (box) {
-    box.dataset.tone = message.tone;
-    box.querySelector("b")!.textContent = message.title;
-    box.querySelector("p")!.textContent = message.detail;
-  }
-  document.querySelector("#game-announcement")!.textContent =
-    `${message.title} ${message.detail}`;
-}
+
 function applyImmediately(
   v: View | null,
   audio: "cancel" | "preserve" = "cancel",
@@ -220,11 +184,10 @@ function applyImmediately(
   queue = [];
   presenting = false;
   freshCards.clear();
-  dialogs.closeChoices();
+  ui.closeChoices();
   setDisplayed(v);
   latest = v;
-  if (v) feedback = v.phase === "waiting" ? null : describeEvent(v);
-  else feedback = null;
+  ui.setFeedback(v && v.phase !== "waiting" ? describeEvent(v) : null);
   render();
 }
 async function presentQueue() {
@@ -245,11 +208,11 @@ async function presentQueue() {
       if (item.opening) {
         roundOpening = true;
         setDisplayed(next);
-        feedback = {
+        ui.setFeedback({
           title: t("ui.openingTitle"),
           detail: t("ui.openingDescription"),
           tone: "normal",
-        };
+        });
         render(true);
         gameAudio.play("deal");
         await opening(next, motionAbort.signal, {
@@ -259,7 +222,7 @@ async function presentQueue() {
         roundOpening = false;
       }
       if (isEvent) {
-        announce(describeEvent(next));
+        ui.announce(describeEvent(next));
         gameAudio.event(next);
         await transition(previous!, next, motionAbort.signal, {
           effect: () => gameAudio.effect(next),
@@ -280,7 +243,7 @@ async function presentQueue() {
         previous.phase === "waiting" ||
         (previous.phase === "finished" && next.phase === "playing")
       )
-        feedback = describeEvent(next);
+        ui.setFeedback(describeEvent(next));
       render(true);
     }
   } catch {
@@ -299,8 +262,8 @@ async function presentQueue() {
 function receive(v: View) {
   observePendingPlay(v);
   latest = v;
-  syncUnoButton();
-  dialogs.observe(v);
+  ui.syncUnoButton();
+  ui.observe(v);
   const { restoringSeat, resync } = session.consumeSync();
   const freshOpening =
     v.phase === "playing" &&
@@ -328,13 +291,7 @@ function receive(v: View) {
   }
   void presentQueue();
 }
-function toast(message: string) {
-  const el = document.querySelector<HTMLElement>("#toast")!;
-  el.textContent = message;
-  el.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove("show"), 4500);
-}
+
 function requestFailed(reply: Extract<Reply, { ok: false }>) {
   toast(
     translateMessage(
@@ -453,48 +410,7 @@ function observePendingPlay(v: View) {
   )
     play.unoCanceled = true;
 }
-function syncUnoButton() {
-  const button = app.querySelector<HTMLButtonElement>("#uno");
-  if (!button) return;
-  const needed = canDeclareUno(latest ?? state);
-  button.disabled = false;
-  button.dataset.needed = String(needed);
-  button.dataset.pressCount = String(unoPressCount);
-  button.title = t("ui.unoPressHint");
-  const hint = app.querySelector("#uno-hint");
-  if (hint)
-    hint.textContent = t(needed ? "ui.unoNeededHint" : "ui.unoShortHint");
-  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const duration = reduced ? 120 : 380;
-  const elapsed = performance.now() - unoPressedAt;
-  button.classList.toggle("is-pressed", elapsed < duration);
-  if (
-    elapsed >= duration ||
-    button.dataset.animatedPress === String(unoPressCount)
-  )
-    return;
-  button.dataset.animatedPress = String(unoPressCount);
-  const cap = button.querySelector<HTMLElement>(".uno-cap")!;
-  cap.getAnimations().forEach((animation) => animation.cancel());
-  const animation = cap.animate(
-    reduced
-      ? [{ transform: "translateY(6px)" }, { transform: "translateY(0)" }]
-      : [
-          { transform: "translateY(0) scale(1)", offset: 0 },
-          { transform: "translateY(9px) scale(.97)", offset: 0.18 },
-          { transform: "translateY(-4px) scale(1.035)", offset: 0.46 },
-          { transform: "translateY(2px) scale(.995)", offset: 0.7 },
-          { transform: "translateY(-1px) scale(1.01)", offset: 0.86 },
-          { transform: "translateY(0) scale(1)", offset: 1 },
-        ],
-    { duration, easing: "ease-out" },
-  );
-  // A state update can replace this node while the cap is bouncing. Resume at
-  // the same point instead of cutting off the press or starting it over.
-  animation.currentTime = Math.max(0, elapsed);
-  clearTimeout(unoVisualTimer);
-  unoVisualTimer = setTimeout(syncUnoButton, duration - elapsed + 5);
-}
+
 function declareUno() {
   const v = latest ?? state;
   if (!v || !canDeclareUno(v) || unoRequest) return;
@@ -544,9 +460,7 @@ function declareUno() {
 }
 function pressUno() {
   gameAudio.pressUno();
-  unoPressCount++;
-  unoPressedAt = performance.now();
-  syncUnoButton();
+  ui.showUnoPress();
   const v = latest ?? state;
   if (canDeclareUno(v)) {
     declareUno();
@@ -580,448 +494,9 @@ function pressUno() {
       declareUno();
   });
 }
-function syncDebugControls() {
-  const { exporting } = debugExport;
-  const button = app.querySelector<HTMLButtonElement>("#export-debug");
-  const select = app.querySelector<HTMLSelectElement>("#debug-round");
-  if (button) {
-    button.disabled = !session.online || exporting || !select?.value;
-    button.textContent = exporting
-      ? t("ui.debugExporting")
-      : t("ui.debugExport");
-    button.setAttribute("aria-busy", String(exporting));
-  }
-  if (select) select.disabled = exporting;
-}
-function turnInfo(v: View) {
-  const { busy } = commands;
-  if (session.recovering)
-    return {
-      mode: "paused",
-      title: t("ui.turnReconnecting"),
-      hint: t("ui.turnReconnectHint"),
-      icon: "Ⅱ",
-    };
-  if (v.phase === "finished")
-    return {
-      mode: "finished",
-      title: t("ui.roundFinished"),
-      hint: t("ui.nextRoundHint"),
-      icon: "✓",
-    };
-  if (!session.online || v.disconnected || v.pausedBy !== null)
-    return {
-      mode: "paused",
-      title: t("ui.gamePaused"),
-      hint: v.disconnected ? t("ui.disconnectedHint") : t("ui.pausedHint"),
-      icon: "Ⅱ",
-    };
-  if (busy || presenting)
-    return {
-      mode: "resolving",
-      title: roundOpening
-        ? t("ui.openingPending")
-        : busy
-          ? t("ui.actionPending")
-          : t("ui.resolvingMove"),
-      hint: t("ui.resolvingHint"),
-      icon: "⋯",
-    };
-  if (v.players[v.me].eliminated)
-    return {
-      mode: "spectating",
-      title: t("ui.spectatingTitle"),
-      hint: t("ui.spectatingHint", { name: playerName(v.players[v.turn]) }),
-      icon: "◉",
-    };
-  if (v.turn !== v.me)
-    return {
-      mode: "opponent",
-      title: t("ui.otherTurn", { name: playerName(v.players[v.turn]) }),
-      hint: t("ui.otherTurnHint"),
-      icon: "◷",
-    };
-  return {
-    mode: "mine",
-    title: t("ui.yourTurnTitle"),
-    hint: v.roulette
-      ? t("ui.rouletteHint")
-      : v.penalty
-        ? t(v.challenge ? "ui.penaltyChallengeHint" : "ui.penaltyHint", {
-            penalty: v.penalty,
-          })
-        : v.playable.length
-          ? t("ui.playableHint", { count: v.playable.length })
-          : t("ui.noPlayableHint"),
-    icon: "➜",
-  };
-}
-function updateTurnUI() {
-  if (!state) return;
-  const info = turnInfo(state),
-    game = app.querySelector<HTMLElement>(".game");
-  if (game) game.dataset.turn = info.mode;
-  const banner = app.querySelector(".turn-banner");
-  if (banner) {
-    banner.querySelector("b")!.textContent = info.title;
-    banner.querySelector("b")!.title = info.title;
-    banner.querySelector("p")!.textContent = info.hint;
-    banner.querySelector(".turn-icon")!.textContent = info.icon;
-  }
-  const tag = app.querySelector(".hand-turn-tag");
-  if (tag)
-    tag.textContent =
-      info.mode === "mine"
-        ? t("ui.yourTurnShort")
-        : info.mode === "opponent"
-          ? t("ui.waitTurn")
-          : info.mode === "spectating"
-            ? t("ui.spectatingShort")
-            : info.mode === "paused"
-              ? t("ui.pausedShort")
-              : info.mode === "finished"
-                ? t("ui.finishedShort")
-                : t("ui.resolvingShort");
-}
-function soundLabel() {
-  return !gameAudio.enabled
-    ? t("ui.soundOff")
-    : gameAudio.ready
-      ? t("ui.soundOn")
-      : t("ui.soundEnable");
-}
-function soundButtonContent() {
-  return `<span class="sound-label">${esc(soundLabel())}</span><span class="sound-symbol" aria-hidden="true" data-enabled="${gameAudio.enabled}"></span>`;
-}
-function updateSoundButton() {
-  const b = document.querySelector<HTMLButtonElement>("#toggle-sound");
-  if (b) {
-    b.innerHTML = soundButtonContent();
-    b.setAttribute("aria-pressed", String(gameAudio.enabled));
-    b.title = gameAudio.enabled
-      ? gameAudio.ready
-        ? t("ui.soundMuteHint")
-        : t("ui.soundActivateHint")
-      : t("ui.soundUnmuteHint");
-  }
-}
+
 gameAudio.subscribeState(updateSoundButton);
-
-function languageSelect() {
-  const preference = getLanguagePreference();
-  return `<label class="language-control"><span class="sr-only">${tx("ui.language")}</span><select id="language-select" class="language-select" aria-label="${tx("ui.language")}">${[
-    ["auto", t("ui.languageAuto")],
-    ["zh-CN", "中文"],
-    ["en", "English"],
-    ["ja", "日本語"],
-  ]
-    .map(
-      ([value, label]) =>
-        `<option value="${value}" ${preference === value ? "selected" : ""}>${esc(label)}</option>`,
-    )
-    .join("")}</select></label>`;
-}
-function header() {
-  const { online } = session;
-  const version = appVersion ?? t("ui.development");
-  return `<header><a href="/" class="brand" id="brand"><span class="brand-mark">U<span>!</span></span><span class="brand-title">UNO<small>NO MERCY</small></span><span class="app-version" id="app-version" title="${tx("ui.version", { version, commit: buildCommit })}" aria-label="${tx("ui.versionLabel", { version, commit: buildCommit })}"><span>${esc(version)}</span><span>${esc(buildCommit)}</span></span></a><div class="header-actions"><span class="connection"><i class="${online ? "" : "off"}"></i>${tx(online ? "ui.connected" : "ui.connecting")}</span>${languageSelect()}<button class="ghost compact sound-toggle" id="toggle-sound" aria-label="${tx("ui.soundToggle")}" aria-pressed="${gameAudio.enabled}">${soundButtonContent()}</button><button class="ghost compact" id="open-rules">${tx("ui.rules")}</button>${state ? `<button class="ghost compact" id="leave-room">${tx("ui.leave")}</button>` : ""}</div></header>`;
-}
-function home() {
-  const { busy } = commands;
-  const { room, online, recovering } = session;
-  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${cardMarkup({ id: "a", kind: "number", color: "green", value: 7 })}${cardMarkup({ id: "b", kind: "wild10", color: null })}${cardMarkup({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(session.name)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
-}
-
-function readyControls(v: View, finished = false) {
-  const { busy } = commands;
-  const players = occupiedPlayers(v),
-    me = v.players[v.me];
-  const ready = me.ready ?? me.rematch,
-    host = v.host ?? 0;
-  const readyCount = players.filter((p) => p.ready ?? p.rematch).length;
-  const canStart =
-    v.canStart ??
-    (players.length >= 2 &&
-      players.every((p) => p.connected && (p.ready ?? p.rematch)));
-  const unavailable =
-    busy || !session.online || presenting || session.recovering;
-  const status =
-    players.length < 2
-      ? t("ui.needTwo")
-      : !players.every((p) => p.connected)
-        ? t("ui.waitReconnect")
-        : readyCount < players.length
-          ? t("ui.waitReady")
-          : v.me === host
-            ? t("ui.everyoneReady")
-            : t("ui.waitHost", { name: playerName(v.players[host]) });
-  return `<div class="lobby-actions"><div class="button-row"><button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${tx(ready ? "ui.readyCancel" : finished ? "ui.readyNext" : "ui.ready")}</button>${v.me === host ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${tx(finished ? "ui.startNext" : "ui.startGame")}</button>` : ""}</div><p class="lobby-status" role="status">${tx("ui.readyCount", { ready: readyCount, count: players.length, status })}</p></div>`;
-}
-function waiting(v: View) {
-  const players = occupiedPlayers(v),
-    capacity = v.capacity ?? 6;
-  return `<main class="waiting"><span class="eyebrow">${tx("ui.roomCode", { room: v.room })}</span><h1>${tx("ui.lobbyTitle")}<br><span>${tx("ui.lobbyTitleAccent")}</span></h1><p class="muted">${tx("ui.lobbyDescription", { count: players.length, capacity })}</p>${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}<div class="waiting-seats" aria-label="${tx("ui.roomSeats")}">${Array.from(
-    { length: capacity },
-    (_, seat) => {
-      const p = v.players[seat],
-        occupied = p && (p.occupied ?? p.name !== "等待玩家");
-      if (!occupied)
-        return `<div class="waiting-seat empty-seat"><span class="avatar empty">＋</span><b>${tx("ui.emptySeat")}</b><span class="muted">${tx("ui.inviteSeat")}</span></div>`;
-      const ready = p.ready ?? p.rematch,
-        name = playerName(p);
-      return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(name[0] ?? "?")}</span><b title="${esc(name)}">${esc(name)}${seat === v.me ? ` <small>${tx("ui.you")}</small>` : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? `${tx("ui.host")} · ` : ""}${tx(p.connected ? "ui.online" : "ui.offline")}</span><span class="ready-tag">${tx(ready ? "ui.readyDone" : "ui.notReady")}</span></div>`;
-    },
-  ).join(
-    "",
-  )}</div>${readyControls(v)}<div class="invite"><input aria-label="${tx("ui.inviteLink")}" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">${tx("ui.copyInvite")}</button></div><p class="small-note">${tx("ui.roomFootnote")}</p></main>`;
-}
-function debugControls(v: View) {
-  const { online } = session;
-  const rounds = v.debugRounds ?? [];
-  if (!rounds.length) return "";
-  const selected = debugExport.selectedRound(v);
-  const { exporting } = debugExport;
-  return `<section class="debug-export" aria-label="${tx("ui.debugTitle")}"><div class="debug-export-controls"><label for="debug-round">${tx("ui.debugRounds")}</label><select id="debug-round">${rounds.map((r) => `<option value="${esc(r.roundId)}" ${r.roundId === selected ? "selected" : ""}>${tx("ui.debugRoundOption", { round: r.round, status: t(r.finishedAt ? "ui.debugFinished" : "ui.debugPlaying"), incomplete: r.complete ? "" : t("ui.debugIncomplete") })}</option>`).join("")}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || exporting ? "disabled" : ""}>${tx(exporting ? "ui.debugExporting" : "ui.debugExport")}</button></div><p id="debug-export-note">${tx("ui.debugExportNote")}</p></section>`;
-}
-
-function opponentSeats(v: View) {
-  const ended = v.phase === "finished";
-  const others = v.players
-    .map((p, seat) => ({ ...p, seat }))
-    .filter(
-      (p) =>
-        p.seat !== v.me &&
-        ((p.occupied ?? p.name !== "等待玩家") || p.eliminated),
-    );
-  return `<div class="opponents" data-count="${others.length}" aria-label="${tx("ui.otherPlayers")}">${others
-    .map((p) => {
-      const current = !ended && !p.eliminated && v.turn === p.seat;
-      const status = t(
-          p.eliminated
-            ? "ui.eliminated"
-            : current
-              ? "ui.playingNow"
-              : "ui.waitTurn",
-        ),
-        name = playerName(p);
-      return `<div class="opponent ${current ? "is-current" : ""} ${p.eliminated ? "is-eliminated" : ""}" data-player="${p.seat}" aria-label="${tx("ui.seatLabel", { name, count: p.count, status })}"><span class="avatar">${esc(name[0] ?? "?")}</span><div class="opponent-info"><b title="${esc(name)}">${esc(name)}${p.seat === v.host ? `<small class="host-mark"> ${tx("ui.host")}</small>` : ""}</b><span class="opponent-summary" title="${tx("ui.seatCount", { status: t(p.connected ? "ui.online" : "ui.offline"), count: p.count })}${p.eliminated ? ` · ${tx("ui.eliminated")}` : ""}"><span class="opponent-count">${tx("ui.cardCountShort", { count: p.count })}</span><span class="opponent-connection"> · ${tx(p.connected ? "ui.online" : "ui.offline")}${p.eliminated ? ` · ${tx("ui.eliminated")}` : ""}</span></span></div><div class="back-cards" aria-hidden="true">${Array.from({ length: p.eliminated ? 0 : Math.min(p.count, 7) }, () => "<i>U!</i>").join("")}</div><span class="turn-pill ${current ? "current" : ""}">${ended ? tx((p.ready ?? p.rematch) ? "ui.readyDoneShort" : "ui.notReady") : esc(status)}</span></div>`;
-    })
-    .join("")}</div>`;
-}
-function table(v: View) {
-  const { online } = session;
-  const { busy } = commands;
-  const me = v.players[v.me],
-    myTurn = v.turn === v.me && !me.eliminated,
-    paused = v.pausedBy !== null || v.disconnected || !online,
-    ended = v.phase === "finished",
-    canAct = selectors.canUsePlayControls(v, controlFlags()),
-    showChallenge = myTurn && v.challenge && !ended;
-  const players = occupiedPlayers(v),
-    playerCount = v.players.filter(
-      (p) => (p.occupied ?? p.name !== "等待玩家") || p.eliminated,
-    ).length;
-  const latestActivity = v.activity?.at(-1),
-    latestDescription = latestActivity
-      ? describeActivity(latestActivity, v)
-      : null,
-    latestCard = latestActivity?.event?.card;
-  const latestCardName = latestCard ? cardLabel(latestCard) : "";
-  const activitySummary = latestDescription
-    ? `${latestDescription.title}${latestCardName ? ` ${latestCardName}` : ""} · ${latestDescription.detail}`
-    : translateMessage(
-        v.logMessages?.at(-1),
-        getLocale() === "zh-CN" ? (v.log.at(-1) ?? "") : "",
-      );
-  const winnerName = v.winner === null ? "" : playerName(v.players[v.winner]);
-  const handHint = !canAct
-    ? ""
-    : myTurn
-      ? v.roulette
-        ? t("ui.handRouletteHint")
-        : v.penalty
-          ? t("ui.handPenaltyHint", { penalty: v.lastPenalty })
-          : t("ui.handPlayableHint")
-      : t("ui.handWaitingHint");
-  const tableStatus = ended
-    ? t("ui.finishedShort")
-    : paused
-      ? t("ui.tablePaused")
-      : presenting
-        ? t("ui.showingAction")
-        : me.eliminated
-          ? t("ui.spectatingNotice")
-          : myTurn
-            ? t("ui.yourTurnNotice")
-            : t("ui.waitPlayer", { name: playerName(v.players[v.turn]) });
-  return `<main class="game ${playerCount > 2 ? "multiplayer" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turnInfo(v).mode}">
-  <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div><button class="ghost" id="pause">${tx(ended || me.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
-  <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section>
-  <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? cardMarkup(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
-  <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
-  ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
-  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
-  <div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${canDeclareUno(latest ?? v)}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(canDeclareUno(latest ?? v) ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
-  <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
-}
-
-function render(force = false) {
-  if (presenting && !force) {
-    syncControls();
-    return;
-  }
-  const languageChanged = renderedLanguage !== getLocale();
-  if (languageChanged || renderedPreference !== getLanguagePreference()) {
-    renderedLanguage = getLocale();
-    renderedPreference = getLanguagePreference();
-    document.title = t("ui.appTitle");
-    dialogs.render();
-    if (state && state.phase !== "waiting") feedback = describeEvent(state);
-    if (languageChanged)
-      announcement.textContent =
-        state && state.phase !== "waiting" && feedback
-          ? `${feedback.title} ${feedback.detail}`
-          : "";
-    document.querySelector("#toast")?.classList.remove("show");
-  }
-  const handScrollTop = hand.beforeReplace();
-  const gameScreen = !!state && state.phase !== "waiting";
-  document.body.classList.toggle("game-screen", gameScreen);
-  const activityOpen =
-    !!app.querySelector<HTMLDetailsElement>(".activity")?.open;
-  const focused = document.activeElement as HTMLElement | null;
-  const focusedId = focused?.id;
-  const focusedCard = focused?.dataset.card;
-  app.dataset.revision = String(state?.revision ?? 0);
-  const input = document.querySelector<HTMLInputElement>("#name");
-  const draft = input?.value;
-  const focus = input === document.activeElement;
-  app.innerHTML =
-    header() +
-    (state
-      ? state.phase === "waiting"
-        ? waiting(state)
-        : table(state)
-      : home()) +
-    `<footer><span>UNO / NO MERCY</span><span>${tx("ui.footerTitle")}<small>${tx("ui.footerNote")}</small></span><span>${tx("ui.footerFriends")}</span></footer>`;
-  if (draft !== undefined) {
-    const el = document.querySelector<HTMLInputElement>("#name");
-    if (el) {
-      el.value = draft;
-      if (focus) el.focus();
-    }
-  }
-  on("brand", "click", (e) => {
-    if (state) {
-      e.preventDefault();
-      dialogs.confirmLeave();
-    }
-  });
-  on("toggle-sound", "click", () => {
-    if (gameAudio.enabled && !gameAudio.ready) {
-      void gameAudio.preview().then(updateSoundButton);
-      return;
-    }
-    gameAudio.setEnabled(!gameAudio.enabled);
-    updateSoundButton();
-    if (gameAudio.enabled) void gameAudio.preview().then(updateSoundButton);
-  });
-  on("open-rules", "click", dialogs.openRules);
-  on("pause", "click", dialogs.openRules);
-  on("leave-room", "click", dialogs.confirmLeave);
-  on("resume", "click", () => action({ type: "resume" }));
-  const toggleReady = () => {
-    if (state)
-      void action({
-        type: "ready",
-        ready: !(
-          state.players[state.me].ready ?? state.players[state.me].rematch
-        ),
-      });
-  };
-  on("ready", "click", toggleReady);
-  on("rematch", "click", toggleReady);
-  on("start-game", "click", () => action({ type: "start" }));
-  on("draw", "click", () => action({ type: "draw" }));
-  on("challenge", "click", () => action({ type: "challenge" }));
-  on("debug-round", "change", (e) => {
-    debugExport.select((e.target as HTMLSelectElement).value);
-  });
-  on("export-debug", "click", () => {
-    const roundId = app.querySelector<HTMLSelectElement>("#debug-round")?.value;
-    void debugExport.download(roundId);
-  });
-  on("uno", "click", pressUno);
-  on("catch", "click", dialogs.catchUno);
-  on("roulette", "click", dialogs.chooseRoulette);
-  on("copy-link", "click", async () => {
-    try {
-      await navigator.clipboard.writeText(location.href);
-      toast(t("ui.inviteCopied"));
-    } catch {
-      document.querySelector<HTMLInputElement>(".invite input")?.select();
-      toast(t("ui.inviteCopyManual"));
-    }
-  });
-  on("new-room", "click", session.newRoom);
-  on("back-home", "click", dialogs.leaveRoom);
-  on("entry", "submit", async (e) => {
-    e.preventDefault();
-    const name = document
-      .querySelector<HTMLInputElement>("#name")!
-      .value.trim();
-    await session.enter(name);
-  });
-  hand.mount(handScrollTop);
-  const activity = app.querySelector<HTMLDetailsElement>(".activity");
-  if (activity) activity.open = activityOpen;
-  if (!focus && focusedId)
-    document.getElementById(focusedId)?.focus({ preventScroll: true });
-  else if (focusedCard)
-    app
-      .querySelector<HTMLElement>(`[data-card="${focusedCard}"]`)
-      ?.focus({ preventScroll: true });
-  syncControls();
-  countdown();
-}
-function countdown() {
-  const el = document.querySelector("#countdown");
-  if (!el || !state) return;
-  const deadlines = state.players
-    .filter(
-      (p) =>
-        (p.occupied ?? p.name !== "等待玩家") &&
-        !p.connected &&
-        (state!.phase !== "playing" || !p.eliminated),
-    )
-    .map((p) => p.deadline)
-    .filter((d): d is number => d !== null);
-  if (!deadlines.length) {
-    el.textContent = t("ui.waitConnection");
-    return;
-  }
-  const seconds = Math.max(
-    0,
-    Math.ceil((Math.min(...deadlines) - Date.now()) / 1000),
-  );
-  const remaining =
-    seconds >= 60
-      ? t("ui.countdownMinutes", {
-          minutes: Math.floor(seconds / 60),
-          seconds: seconds % 60,
-        })
-      : t("ui.countdownSeconds", { seconds });
-  el.textContent = t("ui.reconnectCountdown", { time: remaining });
-}
-setInterval(countdown, 500);
-document.addEventListener("change", (event) => {
-  const select = event.target;
-  if (!(select instanceof HTMLSelectElement) || select.id !== "language-select")
-    return;
-  const preference = select.value as LanguagePreference;
-  if (!["auto", "zh-CN", "en", "ja"].includes(preference)) return;
-  void setLanguagePreference(preference).then(() => render());
-});
+setInterval(ui.countdown, 500);
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && latest) applyImmediately(latest);
   if (!document.hidden) updateSoundButton();
@@ -1047,7 +522,7 @@ function syncViewport() {
   // A keyboard/address-bar resize invalidates animation coordinates, not the
   // accepted game event. Let its scheduled deal/landing sound finish normally.
   if (presenting && latest) applyImmediately(latest, "preserve");
-  else hand.render();
+  else ui.renderHand();
 }
 function queueViewportSync() {
   cancelAnimationFrame(viewportFrame);
