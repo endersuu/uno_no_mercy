@@ -1,4 +1,4 @@
-import { io } from "socket.io-client";
+import { createTransport, type Command } from "./transport";
 import {
   COLORS,
   RECONNECT_GRACE_MS,
@@ -49,9 +49,10 @@ announcement.className = "sr-only";
 announcement.setAttribute("role", "status");
 announcement.setAttribute("aria-live", "polite");
 document.body.append(announcement);
-const socket = io({
-  autoConnect: false,
-  auth: { analytics: collectAnalytics() },
+const transport = createTransport(collectAnalytics(), {
+  connect: onConnect,
+  disconnect: onDisconnect,
+  state: receive,
 });
 let state: View | null = null,
   busy = false,
@@ -107,7 +108,7 @@ function retryRecovery(attempt: Recovery) {
       render();
       return;
     }
-    if (online && !joining) void enter("join", attempt.name, attempt.room);
+    if (online && !joining) void enter(attempt.name, attempt.room);
     else retryRecovery(attempt);
   }, 1500);
 }
@@ -357,17 +358,15 @@ function toast(message: string) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 4500);
 }
-async function command(data: object, recovering = false): Promise<Reply> {
-  if (!socket.connected) {
+async function command(data: Command, recovering = false): Promise<Reply> {
+  if (!transport.connected) {
     toast(t("ui.networkOffline"));
     return { ok: false, error: "offline" };
   }
   busy = true;
   syncControls();
   try {
-    const r = (await socket
-      .timeout(6000)
-      .emitWithAck("command", data)) as Reply;
+    const r = await transport.request(data, 6000);
     if (!r.ok && !(recovering && r.message?.key === "server.error.seatInUse"))
       toast(
         translateMessage(
@@ -378,7 +377,8 @@ async function command(data: object, recovering = false): Promise<Reply> {
     return r;
   } catch {
     toast(t("ui.requestUnconfirmed"));
-    socket.disconnect().connect();
+    transport.disconnect();
+    transport.connect();
     return { ok: false, error: "timeout" };
   } finally {
     busy = false;
@@ -443,7 +443,7 @@ async function action(a: selectors.OrdinaryAction) {
 function canDeclareUno(v: View | null): boolean {
   return selectors.canDeclareUno(v, {
     online,
-    connected: socket.connected,
+    connected: transport.connected,
     recovering: !!recovery,
   });
 }
@@ -545,11 +545,10 @@ function declareUno() {
   // wait for card animation or disable the local sound button.
   const request = (async () => {
     try {
-      const reply = (await socket.timeout(6000).emitWithAck("command", {
-        type: "action",
-        revision: v.revision,
-        action: { type: "uno" },
-      })) as Reply;
+      const reply = await transport.request(
+        { type: "action", revision: v.revision, action: { type: "uno" } },
+        6000,
+      );
       if (!reply.ok) {
         if (submittedUno === key) submittedUno = null;
         const invalidated = [
@@ -637,7 +636,7 @@ function syncDebugControls() {
 async function exportDebug() {
   const roundId = app.querySelector<HTMLSelectElement>("#debug-round")?.value;
   if (!state || !roundId || debugRequest) return;
-  if (!socket.connected) {
+  if (!transport.connected) {
     toast(t("ui.debugOffline"));
     return;
   }
@@ -645,10 +644,10 @@ async function exportDebug() {
   debugRequest = request;
   syncDebugControls();
   try {
-    const reply = (await socket.timeout(20_000).emitWithAck("command", {
-      type: "debug-export",
-      roundId,
-    })) as Reply;
+    const reply = await transport.request(
+      { type: "debug-export", roundId },
+      20_000,
+    );
     if (debugRequest !== request || state?.room !== request.room) return;
     if (!reply.ok) {
       toast(
@@ -1100,8 +1099,7 @@ function render(force = false) {
       .querySelector<HTMLInputElement>("#name")!
       .value.trim();
     set("uno-name", name);
-    const room = roomFromUrl();
-    await enter(room ? "join" : "create", name, room);
+    await enter(name, roomFromUrl());
   });
   if (gameScreen && state) {
     const sameHand = handRound === state.roundId;
@@ -1231,15 +1229,11 @@ function renderHand() {
       .querySelector<HTMLElement>(`[data-card="${focusedCard}"]`)
       ?.focus({ preventScroll: true });
 }
-async function enter(
-  type: "join" | "create",
-  name: string,
-  room: string | null,
-) {
+async function enter(name: string, room: string | null) {
   if (joining) return;
   stoppedRecoveryRoom = null;
   const token = room ? get(`uno-token-${room}`) : null;
-  if (type === "join" && room && token) {
+  if (room && token) {
     if (recovery?.room !== room || recovery.token !== token) {
       cancelRecovery();
       recovery = {
@@ -1259,12 +1253,9 @@ async function enter(
   restoringSeat = !!token;
   try {
     const r = await command(
-      {
-        type,
-        name,
-        ...(room ? { room } : {}),
-        ...(token ? { token } : {}),
-      },
+      room
+        ? { type: "join", name, room, ...(token ? { token } : {}) }
+        : { type: "create", name },
       !!attempt,
     );
     if (attempt && recovery !== attempt) return;
@@ -1531,20 +1522,19 @@ on("color-options", "click", async (event) => {
     }
   } else await action({ type: "roulette", color });
 });
-socket.on("connect", () => {
+function onConnect() {
   resync = true;
   online = true;
   render();
   const room = roomFromUrl();
   if (room && room !== stoppedRecoveryRoom && get(`uno-token-${room}`))
-    void enter("join", get("uno-name") ?? "", room);
-});
-socket.on("disconnect", () => {
+    void enter(get("uno-name") ?? "", room);
+}
+function onDisconnect() {
   online = false;
   resync = true;
   applyImmediately(latest);
-});
-socket.on("state", receive);
+}
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && latest) applyImmediately(latest);
   if (!document.hidden) updateSoundButton();
@@ -1614,4 +1604,4 @@ window.addEventListener("storage", (e) => {
   }
 });
 render();
-socket.connect();
+transport.connect();

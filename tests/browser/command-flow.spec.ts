@@ -75,4 +75,51 @@ test("losing the ACK after an accepted play restores the seat without replaying 
   ]);
   expect(room.view().players[0].connected).toBe(true);
   expect(room.view().event?.action).toBe("play");
+
+  // The join ACK must unlock UNO without waiting for another state push.
+  await expect(page.locator("#uno")).toHaveAttribute("data-needed", "true");
+  const restored = room.view();
+  const deliveries = await page.evaluate(
+    (state) => (window as any).__setViewportState(state),
+    restored,
+  );
+  expect(deliveries).toBe(1);
+  await page.locator("#uno").click();
+  await expect.poll(() => room.view().unoNeeded).toBe(false);
+  expect(room.actions("uno").map(({ command }) => command.revision)).toEqual([
+    restored.revision,
+  ]);
+});
+
+test("a pending debug export keeps its longer timeout without blocking play or UNO", async ({
+  page,
+}) => {
+  const room = match();
+  const exportAck = deferred();
+  room.afterCommand(async (_seat, command) => {
+    if (command.type === "debug-export") await exportAck.promise;
+  });
+  await room.mount(page);
+  try {
+    await page.locator(".activity summary").click();
+    await page.locator("#export-debug").click();
+    await expect(page.locator("#export-debug")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    await page.locator(".activity summary").click();
+    await page.locator('[data-card="seat-0-card-0"]').click();
+    await expect(page.locator("#uno")).toHaveAttribute("data-needed", "true");
+    await page.locator("#uno").click();
+    await expect.poll(() => room.view().event?.action).toBe("uno");
+    expect(
+      await page.evaluate(() => (window as any).__viewportRequests),
+    ).toEqual([
+      { name: "command", kind: "debug-export", timeoutMs: 20_000 },
+      { name: "command", kind: "play", timeoutMs: 6000 },
+      { name: "command", kind: "uno", timeoutMs: 6000 },
+    ]);
+  } finally {
+    exportAck.resolve();
+  }
 });

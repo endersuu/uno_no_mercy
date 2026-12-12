@@ -36,16 +36,34 @@ async function fixtureBundle() {
             export function io() {
               const listeners = new Map();
               let view = structuredClone(window.__viewportFixture);
+              let initial = true;
               window.__viewportCommands = [];
-              const emit = (name, value) => { for (const fn of listeners.get(name) ?? []) fn(value); };
-              window.__setViewportState = (next) => { view = next; emit('state', view); };
+              window.__viewportRequests = [];
+              const emit = (name, value) => {
+                const handlers = listeners.get(name) ?? [];
+                for (const fn of handlers) fn(value);
+                return handlers.length;
+              };
+              window.__setViewportState = (next) => { view = next; return emit('state', view); };
               const socket = {
                 connected: false,
                 on(name, fn) { const list = listeners.get(name) ?? []; list.push(fn); listeners.set(name, list); return socket; },
-                connect() { socket.connected = true; queueMicrotask(() => { emit('connect'); emit('state', view); }); return socket; },
+                connect() {
+                  socket.connected = true;
+                  queueMicrotask(() => {
+                    emit('connect');
+                    // On reconnect, only a successful seat join publishes state.
+                    if (initial) emit('state', view);
+                    initial = false;
+                  });
+                  return socket;
+                },
                 disconnect() { socket.connected = false; emit('disconnect'); return socket; },
-                timeout() { return socket; },
-                async emitWithAck(name, command) {
+                timeout(ms) {
+                  return { emitWithAck: (name, command) => socket.emitWithAck(name, command, ms) };
+                },
+                async emitWithAck(name, command, timeoutMs) {
+                  window.__viewportRequests.push({ name, kind: command.action?.type ?? command.type, timeoutMs });
                   window.__viewportCommands.push(structuredClone(command));
                   if (window.__viewportTransport) return window.__viewportTransport(name, command);
                   const action = command.action;
