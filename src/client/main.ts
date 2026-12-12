@@ -2,16 +2,10 @@ import { createTransport } from "./transport";
 import { createRecovery } from "./recovery";
 import { createCommands } from "./commands";
 import { createDebugExport } from "./debug-export";
-import {
-  COLORS,
-  type Card,
-  type View,
-  type Reply,
-  type Action,
-  type PlayerView,
-} from "../shared/types";
+import type { View, Reply } from "../shared/types";
+import { createDialogs } from "./dialogs";
+import { esc, tx, playerName, occupiedPlayers, on } from "./ui";
 import * as selectors from "./selectors";
-import { getRules, getCardGuide } from "./rules";
 import {
   t,
   getLocale,
@@ -113,20 +107,27 @@ function setDisplayed(view: View | null) {
   state = view;
   debugExport.setRoom(view?.room ?? null);
 }
-let pending: Card | null = null;
-let colorRevision: number | null = null;
-let targetChoice: {
-  action: Extract<Action, { type: "play" | "catch" }>;
-  revision: number;
-  targets: number[];
-} | null = null;
 let presenting = false;
 let queue: { view: View; opening: boolean }[] = [];
 let roundOpening = false;
+const dialogs = createDialogs(() => ({ view: state, ...controlFlags() }), {
+  action,
+  render,
+  cancelPendingUno,
+  leave: session.leave,
+  async previewSound() {
+    gameAudio.setEnabled(true);
+    await gameAudio.repairAndPreview();
+    updateSoundButton();
+    toast(
+      gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"),
+    );
+  },
+});
 const hand = createHand(
   app,
   () => ({ view: state, ...controlFlags(), freshCards }),
-  playCard,
+  dialogs.playCard,
 );
 let latest: View | null = null;
 let generation = 0;
@@ -219,7 +220,7 @@ function applyImmediately(
   queue = [];
   presenting = false;
   freshCards.clear();
-  closeChoices();
+  dialogs.closeChoices();
   setDisplayed(v);
   latest = v;
   if (v) feedback = v.phase === "waiting" ? null : describeEvent(v);
@@ -299,11 +300,7 @@ function receive(v: View) {
   observePendingPlay(v);
   latest = v;
   syncUnoButton();
-  if (
-    (targetChoice && targetChoice.revision !== v.revision) ||
-    (colorRevision !== null && colorRevision !== v.revision)
-  )
-    closeChoices();
+  dialogs.observe(v);
   const { restoringSeat, resync } = session.consumeSync();
   const freshOpening =
     v.phase === "playing" &&
@@ -313,8 +310,6 @@ function receive(v: View) {
     !v.disconnected &&
     !document.hidden &&
     (!state || state.roundId !== v.roundId || state.phase === "waiting");
-  if (v.phase !== "playing" || v.pausedBy !== null || v.disconnected)
-    closeChoices();
   if (
     ((resync || !state || v.room !== state.room) && !freshOpening) ||
     v.phase === "waiting" ||
@@ -333,22 +328,6 @@ function receive(v: View) {
   }
   void presentQueue();
 }
-const tx = (key: string, params?: Record<string, string | number>) =>
-  esc(t(key, params));
-const playerName = (player?: PlayerView) =>
-  player
-    ? translateMessage(player.nameMessage, player.name)
-    : t("ui.otherPlayer");
-const esc = (s: string) =>
-  s.replace(
-    /[&<>"']/g,
-    (c) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
-        c
-      ]!,
-  );
-const dialog = (id: string) =>
-  document.querySelector<HTMLDialogElement>(`#${id}`)!;
 function toast(message: string) {
   const el = document.querySelector<HTMLElement>("#toast")!;
   el.textContent = message;
@@ -753,11 +732,6 @@ function home() {
   return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${cardMarkup({ id: "a", kind: "number", color: "green", value: 7 })}${cardMarkup({ id: "b", kind: "wild10", color: null })}${cardMarkup({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(session.name)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
 
-function occupiedPlayers(v: View) {
-  return v.players
-    .map((player, seat) => ({ ...player, seat }))
-    .filter((player) => player.occupied ?? player.name !== "等待玩家");
-}
 function readyControls(v: View, finished = false) {
   const { busy } = commands;
   const players = occupiedPlayers(v),
@@ -891,9 +865,6 @@ function table(v: View) {
   <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v)}</details></main>`;
 }
 
-function on(id: string, event: string, fn: (e: Event) => void) {
-  document.getElementById(id)?.addEventListener(event, fn);
-}
 function render(force = false) {
   if (presenting && !force) {
     syncControls();
@@ -904,7 +875,7 @@ function render(force = false) {
     renderedLanguage = getLocale();
     renderedPreference = getLanguagePreference();
     document.title = t("ui.appTitle");
-    renderDialogs();
+    dialogs.render();
     if (state && state.phase !== "waiting") feedback = describeEvent(state);
     if (languageChanged)
       announcement.textContent =
@@ -943,7 +914,7 @@ function render(force = false) {
   on("brand", "click", (e) => {
     if (state) {
       e.preventDefault();
-      dialog("leave").showModal();
+      dialogs.confirmLeave();
     }
   });
   on("toggle-sound", "click", () => {
@@ -955,9 +926,9 @@ function render(force = false) {
     updateSoundButton();
     if (gameAudio.enabled) void gameAudio.preview().then(updateSoundButton);
   });
-  on("open-rules", "click", () => openRules());
-  on("pause", "click", () => openRules());
-  on("leave-room", "click", () => dialog("leave").showModal());
+  on("open-rules", "click", dialogs.openRules);
+  on("pause", "click", dialogs.openRules);
+  on("leave-room", "click", dialogs.confirmLeave);
   on("resume", "click", () => action({ type: "resume" }));
   const toggleReady = () => {
     if (state)
@@ -981,14 +952,8 @@ function render(force = false) {
     void debugExport.download(roundId);
   });
   on("uno", "click", pressUno);
-  on("catch", "click", () => {
-    if (!state) return;
-    chooseTargets(
-      { type: "catch" },
-      state.catchTargets ?? (state.canCatch ? [1 - state.me] : []),
-    );
-  });
-  on("roulette", "click", () => chooseColor(null));
+  on("catch", "click", dialogs.catchUno);
+  on("roulette", "click", dialogs.chooseRoulette);
   on("copy-link", "click", async () => {
     try {
       await navigator.clipboard.writeText(location.href);
@@ -999,7 +964,7 @@ function render(force = false) {
     }
   });
   on("new-room", "click", session.newRoom);
-  on("back-home", "click", () => leaveRoom());
+  on("back-home", "click", dialogs.leaveRoom);
   on("entry", "submit", async (e) => {
     e.preventDefault();
     const name = document
@@ -1018,123 +983,6 @@ function render(force = false) {
       ?.focus({ preventScroll: true });
   syncControls();
   countdown();
-}
-async function playCard(cardId: string) {
-  if (!state) return;
-  const c = state.hand.find((card) => card.id === cardId);
-  if (!c) return;
-  if (c.kind === "number" && c.value === 7 && state.hand.length > 1) {
-    const { me } = state;
-    chooseTargets(
-      { type: "play", cardId: c.id },
-      occupiedPlayers(state)
-        .filter((p) => p.seat !== me && !p.eliminated)
-        .map((p) => p.seat),
-    );
-    return;
-  }
-  if (!c.color && c.kind !== "roulette") {
-    chooseColor(c);
-    return;
-  }
-  if (await action({ type: "play", cardId: c.id })) {
-    render();
-  }
-}
-async function openRules() {
-  cancelPendingUno();
-  if (
-    session.online &&
-    state?.phase === "playing" &&
-    !state.players[state.me].eliminated &&
-    state.pausedBy === null
-  ) {
-    if (!(await action({ type: "pause" }))) return;
-  }
-  if (!dialog("rules").open) dialog("rules").showModal();
-}
-function chooseColor(c: Card | null) {
-  if (
-    !state ||
-    commands.busy ||
-    presenting ||
-    state.players[state.me].eliminated
-  )
-    return;
-  pending = c;
-  colorRevision = state.revision;
-  document.querySelector("#color-title")!.textContent = c
-    ? t("ui.chooseColor")
-    : t("ui.chooseRouletteColor");
-  dialog("colors").showModal();
-}
-function closeChoices() {
-  pending = null;
-  colorRevision = null;
-  targetChoice = null;
-  dialog("colors").close();
-  dialog("targets").close();
-}
-async function submitChosenAction(
-  a: Extract<Action, { type: "play" | "catch" }>,
-) {
-  if (await action(a)) {
-    render();
-  }
-}
-function chooseTargets(
-  a: Extract<Action, { type: "play" | "catch" }>,
-  targets: number[],
-) {
-  if (
-    !state ||
-    commands.busy ||
-    presenting ||
-    state.players[state.me].eliminated ||
-    !targets.length
-  )
-    return;
-  if (targets.length === 1) {
-    void submitChosenAction({ ...a, target: targets[0] });
-    return;
-  }
-  targetChoice = { action: a, revision: state.revision, targets };
-  renderTargetOptions();
-  dialog("targets").showModal();
-}
-function renderTargetOptions() {
-  if (!targetChoice || !state) return;
-  document.querySelector("#target-title")!.textContent = t(
-    targetChoice.action.type === "play" ? "ui.chooseSwap" : "ui.chooseCatch",
-  );
-  document.querySelector("#target-options")!.innerHTML = targetChoice.targets
-    .map((target) => {
-      const player = state!.players[target],
-        name = playerName(player);
-      return `<button class="target-option" data-target="${target}"><span class="avatar">${esc(name[0] ?? "?")}</span><span><b>${esc(name)}</b><small>${tx("ui.handCount", { count: player.count })}</small></span><span aria-hidden="true">→</span></button>`;
-    })
-    .join("");
-}
-on("target-options", "click", (event) => {
-  const button = (event.target as Element).closest<HTMLButtonElement>(
-    "[data-target]",
-  );
-  if (!button) return;
-  const choice = targetChoice,
-    target = Number(button.dataset.target);
-  if (
-    !choice ||
-    !state ||
-    choice.revision !== state.revision ||
-    !choice.targets.includes(target)
-  )
-    return;
-  closeChoices();
-  void submitChosenAction({ ...choice.action, target });
-});
-async function leaveRoom() {
-  cancelPendingUno();
-  if (await session.leave(state?.room ?? null)) dialog("leave").close();
 }
 function countdown() {
   const el = document.querySelector("#countdown");
@@ -1166,84 +1014,6 @@ function countdown() {
   el.textContent = t("ui.reconnectCountdown", { time: remaining });
 }
 setInterval(countdown, 500);
-const ruleTabs = ["cards", "match"] as const;
-let selectedRulesTab: (typeof ruleTabs)[number] = "cards";
-function selectRulesTab(selected: (typeof ruleTabs)[number], focus = false) {
-  selectedRulesTab = selected;
-  for (const name of ruleTabs) {
-    const tab = document.getElementById(`${name}-tab`)!;
-    tab.setAttribute("aria-selected", String(name === selected));
-    tab.tabIndex = name === selected ? 0 : -1;
-    document.getElementById(`${name}-panel`)!.hidden = name !== selected;
-    if (name === selected && focus) tab.focus();
-  }
-}
-function renderDialogs() {
-  const focus = document.activeElement as HTMLElement | null;
-  const focusedId = focus?.id,
-    focusedTarget = focus?.dataset.target;
-  const rulesScroll = dialog("rules").scrollTop;
-  document
-    .querySelectorAll<HTMLElement>("[data-i18n]")
-    .forEach((el) => (el.textContent = t(el.dataset.i18n!)));
-  document
-    .querySelectorAll<HTMLElement>("[data-i18n-aria]")
-    .forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nAria!)));
-  document.querySelector("#rules-content")!.innerHTML = `
-    <div class="rules-tabs" role="tablist" aria-label="${tx("ui.rulesTabs")}">
-      <button id="cards-tab" role="tab" aria-selected="true" aria-controls="cards-panel">${tx("ui.cardGuideTab")}</button>
-      <button id="match-tab" role="tab" aria-selected="false" aria-controls="match-panel" tabindex="-1">${tx("ui.matchRulesTab")}</button>
-    </div>
-    <div id="cards-panel" role="tabpanel" aria-labelledby="cards-tab" tabindex="0">
-      <p class="guide-intro">${tx("ui.cardGuideIntro")}</p>
-      <div class="card-guide-list">${getCardGuide()
-        .map(
-          (entry) =>
-            `<article class="card-guide-entry">${cardMarkup(entry.example)}<div><h3>${esc(entry.title)}</h3><p>${esc(entry.effect)}</p><p class="card-guide-note">${esc(entry.note)}</p></div></article>`,
-        )
-        .join("")}</div>
-      <aside class="guide-reminders"><h3>${tx("ui.remindersTitle")}</h3><p>${tx("ui.remindersPlay")}</p><p>${tx("ui.remindersChallenge")}</p></aside>
-    </div><div id="match-panel" role="tabpanel" aria-labelledby="match-tab" tabindex="0" hidden>${getRules()
-      .map(
-        ([title, body]) =>
-          `<section><h3>${esc(title)}</h3><p>${esc(body)}</p></section>`,
-      )
-      .join("")}</div>`;
-  selectRulesTab(selectedRulesTab);
-  for (const name of ruleTabs) {
-    on(`${name}-tab`, "click", () => selectRulesTab(name));
-    on(`${name}-tab`, "keydown", (event) => {
-      const key = (event as KeyboardEvent).key;
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(key)) return;
-      event.preventDefault();
-      selectRulesTab(
-        key === "Home"
-          ? "cards"
-          : key === "End"
-            ? "match"
-            : name === "cards"
-              ? "match"
-              : "cards",
-        true,
-      );
-    });
-  }
-  document.querySelector("#color-title")!.textContent = t(
-    pending ? "ui.chooseColor" : "ui.chooseRouletteColor",
-  );
-  document.querySelector("#color-options")!.innerHTML = COLORS.map(
-    (color) =>
-      `<button class="${color}" data-color="${color}">${esc(colorName(color))}</button>`,
-  ).join("");
-  renderTargetOptions();
-  dialog("rules").scrollTop = rulesScroll;
-  if (focusedId)
-    document.getElementById(focusedId)?.focus({ preventScroll: true });
-  else if (focusedTarget)
-    document
-      .querySelector<HTMLElement>(`#targets [data-target="${focusedTarget}"]`)
-      ?.focus({ preventScroll: true });
-}
 document.addEventListener("change", (event) => {
   const select = event.target;
   if (!(select instanceof HTMLSelectElement) || select.id !== "language-select")
@@ -1251,34 +1021,6 @@ document.addEventListener("change", (event) => {
   const preference = select.value as LanguagePreference;
   if (!["auto", "zh-CN", "en", "ja"].includes(preference)) return;
   void setLanguagePreference(preference).then(() => render());
-});
-on("preview-sound", "click", async () => {
-  gameAudio.setEnabled(true);
-  await gameAudio.repairAndPreview();
-  updateSoundButton();
-  toast(gameAudio.ready ? t("ui.soundPreviewDone") : t("ui.soundUnavailable"));
-});
-on("close-rules", "click", () => dialog("rules").close());
-on("rules-done", "click", () => dialog("rules").close());
-on("cancel-color", "click", closeChoices);
-on("cancel-target", "click", closeChoices);
-on("colors", "cancel", closeChoices);
-on("targets", "cancel", closeChoices);
-on("stay", "click", () => dialog("leave").close());
-on("confirm-leave", "click", () => leaveRoom());
-on("color-options", "click", async (event) => {
-  const button = (event.target as Element).closest<HTMLButtonElement>(
-    "[data-color]",
-  );
-  if (!button || !state || colorRevision !== state.revision) return;
-  const color = button.dataset.color as (typeof COLORS)[number],
-    chosenCard = pending;
-  closeChoices();
-  if (chosenCard) {
-    if (await action({ type: "play", cardId: chosenCard.id, color })) {
-      render();
-    }
-  } else await action({ type: "roulette", color });
 });
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && latest) applyImmediately(latest);
