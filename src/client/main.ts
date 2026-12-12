@@ -28,7 +28,7 @@ import { collectAnalytics } from "./analytics";
 import "./style.css";
 import "./feedback.css";
 import "./viewport.css";
-import { layoutHand } from "./hand-layout";
+import { createHand } from "./hand";
 import {
   cancelMotion,
   describeEvent,
@@ -123,10 +123,11 @@ let targetChoice: {
 let presenting = false;
 let queue: { view: View; opening: boolean }[] = [];
 let roundOpening = false;
-let handPage = 0;
-let handPageSize = 1;
-let handRound: string | null = null;
-let handObserver: ResizeObserver | null = null;
+const hand = createHand(
+  app,
+  () => ({ view: state, ...controlFlags(), freshCards }),
+  playCard,
+);
 let latest: View | null = null;
 let generation = 0;
 let motionAbort = new AbortController();
@@ -613,9 +614,6 @@ function syncDebugControls() {
   }
   if (select) select.disabled = exporting;
 }
-function card(c: Card, button = false, enabled = false) {
-  return cardMarkup(c, button, enabled, freshCards.has(c.id));
-}
 function turnInfo(v: View) {
   const { busy } = commands;
   if (session.recovering)
@@ -752,7 +750,7 @@ function header() {
 function home() {
   const { busy } = commands;
   const { room, online, recovering } = session;
-  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(session.name)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
+  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${cardMarkup({ id: "a", kind: "number", color: "green", value: 7 })}${cardMarkup({ id: "b", kind: "wild10", color: null })}${cardMarkup({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(session.name)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
 
 function occupiedPlayers(v: View) {
@@ -885,7 +883,7 @@ function table(v: View) {
   return `<main class="game ${playerCount > 2 ? "multiplayer" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turnInfo(v).mode}">
   <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div><button class="ghost" id="pause">${tx(ended || me.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
   <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turnInfo(v).icon}</span><div><b>${esc(turnInfo(v).title)}</b><p>${esc(turnInfo(v).hint)}</p></div></section>
-  <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? card(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
+  <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? cardMarkup(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
   <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
   ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
   <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
@@ -915,8 +913,7 @@ function render(force = false) {
           : "";
     document.querySelector("#toast")?.classList.remove("show");
   }
-  handObserver?.disconnect();
-  const handScrollTop = app.querySelector<HTMLElement>(".hand")?.scrollTop ?? 0;
+  const handScrollTop = hand.beforeReplace();
   const gameScreen = !!state && state.phase !== "waiting";
   document.body.classList.toggle("game-screen", gameScreen);
   const activityOpen =
@@ -1010,30 +1007,7 @@ function render(force = false) {
       .value.trim();
     await session.enter(name);
   });
-  if (gameScreen && state) {
-    const sameHand = handRound === state.roundId;
-    if (handRound !== state.roundId) {
-      handPage = 0;
-      handRound = state.roundId;
-    }
-    renderHand();
-    on("hand-prev", "click", () => changeHandPage(handPage - 1));
-    on("hand-next", "click", () => changeHandPage(handPage + 1));
-    const hand = app.querySelector<HTMLElement>(".hand")!;
-    if (sameHand) hand.scrollTop = handScrollTop;
-    let lastWidth = hand.clientWidth;
-    let lastHeight = hand.clientHeight;
-    handObserver = new ResizeObserver(() => {
-      // The initial observer delivery must not replace cards whose entrance
-      // animation has just started. Only a real size change needs new paging.
-      if (hand.clientWidth !== lastWidth || hand.clientHeight !== lastHeight) {
-        lastWidth = hand.clientWidth;
-        lastHeight = hand.clientHeight;
-        if (!presenting) renderHand();
-      }
-    });
-    handObserver.observe(hand);
-  }
+  hand.mount(handScrollTop);
   const activity = app.querySelector<HTMLDetailsElement>(".activity");
   if (activity) activity.open = activityOpen;
   if (!focus && focusedId)
@@ -1045,99 +1019,27 @@ function render(force = false) {
   syncControls();
   countdown();
 }
-function changeHandPage(page: number) {
-  if (commands.busy || presenting) return;
-  handPage = page;
-  renderHand();
-}
-function renderHand() {
-  const { busy } = commands;
-  const hand = app.querySelector<HTMLElement>(".hand");
-  if (!hand || !state) return;
-  const v = state;
-  const scrollTop = hand.scrollTop;
-  const focusedCard = (document.activeElement as HTMLElement | null)?.dataset
-    .card;
-  const previousFirst = handPage * handPageSize;
-  const navigation = app.querySelector<HTMLElement>(".hand-navigation")!;
-  // Measure the full hand area first so the pager cannot create its own need
-  // for a second page. Reserve its height only when cards really overflow.
-  navigation.hidden = true;
-  let layout = layoutHand(hand, v.hand.length);
-  if (layout.paginated && v.hand.length > layout.pageSize) {
-    navigation.hidden = false;
-    layout = layoutHand(hand, v.hand.length);
-  }
-  if (layout.pageSize !== handPageSize)
-    handPage = Math.floor(previousFirst / layout.pageSize);
-  handPageSize = layout.pageSize;
-  const pages = Math.max(1, Math.ceil(v.hand.length / handPageSize));
-  handPage = Math.max(0, Math.min(pages - 1, handPage));
-  const start = handPage * handPageSize;
-  const visible = v.hand.slice(start, start + handPageSize);
-  const canAct = selectors.canUsePlayControls(v, controlFlags());
-  hand.innerHTML = visible
-    .map((c) => card(c, true, canAct && v.playable.includes(c.id)))
-    .join("");
-  hand.scrollTop = layout.paginated ? 0 : scrollTop;
-  const label = app.querySelector<HTMLElement>(".hand-page-label")!;
-  label.textContent = v.hand.length
-    ? t("ui.handRange", {
-        start: start + 1,
-        end: start + visible.length,
-        count: v.hand.length,
-      })
-    : t("ui.handEmpty");
-  label.setAttribute(
-    "aria-label",
-    t("ui.handPage", { page: handPage + 1, pages }),
-  );
-  const previous = app.querySelector<HTMLButtonElement>("#hand-prev")!;
-  const next = app.querySelector<HTMLButtonElement>("#hand-next")!;
-  previous.disabled = busy || presenting || handPage === 0;
-  next.disabled = busy || presenting || handPage === pages - 1;
-  const jump = app.querySelector<HTMLButtonElement>("#hand-playable")!;
-  const elsewhere = v.playable.filter(
-    (id) => !visible.some((c) => c.id === id),
-  ).length;
-  jump.hidden = !elsewhere || v.turn !== v.me || v.phase !== "playing";
-  jump.disabled = !canAct;
-  jump.textContent = t("ui.handElsewhere", { count: elsewhere });
-  // Choose a different group even if the current one already has playable cards.
-  jump.onclick = () => {
-    const index = v.hand.findIndex(
-      (c) =>
-        v.playable.includes(c.id) &&
-        !visible.some((shown) => shown.id === c.id),
+async function playCard(cardId: string) {
+  if (!state) return;
+  const c = state.hand.find((card) => card.id === cardId);
+  if (!c) return;
+  if (c.kind === "number" && c.value === 7 && state.hand.length > 1) {
+    const { me } = state;
+    chooseTargets(
+      { type: "play", cardId: c.id },
+      occupiedPlayers(state)
+        .filter((p) => p.seat !== me && !p.eliminated)
+        .map((p) => p.seat),
     );
-    if (index >= 0) changeHandPage(Math.floor(index / handPageSize));
-  };
-  hand.querySelectorAll<HTMLButtonElement>("[data-card]").forEach((el) =>
-    el.addEventListener("click", async () => {
-      const c = state?.hand.find((c) => c.id === el.dataset.card);
-      if (!c) return;
-      if (c.kind === "number" && c.value === 7 && state!.hand.length > 1) {
-        chooseTargets(
-          { type: "play", cardId: c.id },
-          occupiedPlayers(state!)
-            .filter((p) => p.seat !== state!.me && !p.eliminated)
-            .map((p) => p.seat),
-        );
-        return;
-      }
-      if (!c.color && c.kind !== "roulette") {
-        chooseColor(c);
-        return;
-      }
-      if (await action({ type: "play", cardId: c.id })) {
-        render();
-      }
-    }),
-  );
-  if (focusedCard)
-    hand
-      .querySelector<HTMLElement>(`[data-card="${focusedCard}"]`)
-      ?.focus({ preventScroll: true });
+    return;
+  }
+  if (!c.color && c.kind !== "roulette") {
+    chooseColor(c);
+    return;
+  }
+  if (await action({ type: "play", cardId: c.id })) {
+    render();
+  }
 }
 async function openRules() {
   cancelPendingUno();
@@ -1403,7 +1305,7 @@ function syncViewport() {
   // A keyboard/address-bar resize invalidates animation coordinates, not the
   // accepted game event. Let its scheduled deal/landing sound finish normally.
   if (presenting && latest) applyImmediately(latest, "preserve");
-  else renderHand();
+  else hand.render();
 }
 function queueViewportSync() {
   cancelAnimationFrame(viewportFrame);
