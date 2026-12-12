@@ -1,9 +1,9 @@
 import { createTransport } from "./transport";
+import { createRecovery } from "./recovery";
 import { createCommands } from "./commands";
 import { createDebugExport } from "./debug-export";
 import {
   COLORS,
-  RECONNECT_GRACE_MS,
   type Card,
   type View,
   type Reply,
@@ -52,8 +52,8 @@ announcement.setAttribute("role", "status");
 announcement.setAttribute("aria-live", "polite");
 document.body.append(announcement);
 const transport = createTransport(collectAnalytics(), {
-  connect: onConnect,
-  disconnect: onDisconnect,
+  connect: () => session.connect(),
+  disconnect: () => session.disconnect(),
   state: receive,
 });
 const commands = createCommands(transport, {
@@ -67,13 +67,52 @@ const debugExport = createDebugExport(transport, {
   toast,
   requestFailed,
 });
+const session = createRecovery({
+  commands,
+  now: Date.now,
+  schedule(run, delayMs) {
+    const timer = setTimeout(run, delayMs);
+    return () => clearTimeout(timer);
+  },
+  roomFromUrl: () => new URL(location.href).searchParams.get("room"),
+  replaceRoom(room) {
+    history.replaceState(
+      null,
+      "",
+      room ? "/?room=" + encodeURIComponent(room) : "/",
+    );
+  },
+  get(key) {
+    try {
+      return sessionStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  set(key, value) {
+    try {
+      sessionStorage.setItem(key, value);
+    } catch {
+      toast(t("ui.storageFailure"));
+    }
+  },
+  remove(key) {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      toast(t("ui.storageFailure"));
+    }
+  },
+  render,
+  clearView: () => applyImmediately(null),
+  disconnected: () => applyImmediately(latest),
+  recoveryFailed: () => toast(t("ui.recoveryFailed")),
+});
 let state: View | null = null;
 function setDisplayed(view: View | null) {
   state = view;
   debugExport.setRoom(view?.room ?? null);
 }
-let online = false,
-  joining = false;
 let pending: Card | null = null;
 let colorRevision: number | null = null;
 let targetChoice: {
@@ -88,48 +127,9 @@ let handPage = 0;
 let handPageSize = 1;
 let handRound: string | null = null;
 let handObserver: ResizeObserver | null = null;
-let restoringSeat = false;
-interface Recovery {
-  room: string;
-  token: string;
-  name: string;
-  until: number;
-  timer?: ReturnType<typeof setTimeout>;
-}
-let recovery: Recovery | null = null;
-let stoppedRecoveryRoom: string | null = null;
-function cancelRecovery() {
-  if (recovery?.timer) clearTimeout(recovery.timer);
-  recovery = null;
-}
-function retryRecovery(attempt: Recovery) {
-  if (recovery !== attempt) return;
-  if (attempt.timer) clearTimeout(attempt.timer);
-  if (Date.now() >= attempt.until) {
-    stoppedRecoveryRoom = attempt.room;
-    cancelRecovery();
-    applyImmediately(null);
-    toast(t("ui.recoveryFailed"));
-    return;
-  }
-  attempt.timer = setTimeout(() => {
-    if (recovery !== attempt) return;
-    if (
-      roomFromUrl() !== attempt.room ||
-      get(`uno-token-${attempt.room}`) !== attempt.token
-    ) {
-      cancelRecovery();
-      render();
-      return;
-    }
-    if (online && !joining) void enter(attempt.name, attempt.room);
-    else retryRecovery(attempt);
-  }, 1500);
-}
 let latest: View | null = null;
 let generation = 0;
 let motionAbort = new AbortController();
-let resync = true;
 let feedback: Feedback | null = null;
 let freshCards = new Set<string>();
 interface PendingPlay {
@@ -162,7 +162,7 @@ function syncControls() {
   updateTurnUI();
   syncDebugControls();
   syncUnoButton();
-  if (busy || presenting || recovery) {
+  if (busy || presenting || session.recovering) {
     app
       .querySelectorAll<HTMLButtonElement>(
         ".hand button, .hand-actions button:not(#uno), .hand-navigation button, .play-controls button:not(#uno), #rematch, #ready, #start-game, #entry button",
@@ -201,7 +201,7 @@ function applyImmediately(
 ) {
   if (
     !v ||
-    !online ||
+    !session.online ||
     document.hidden ||
     v.pausedBy !== null ||
     v.disconnected ||
@@ -303,6 +303,7 @@ function receive(v: View) {
     (colorRevision !== null && colorRevision !== v.revision)
   )
     closeChoices();
+  const { restoringSeat, resync } = session.consumeSync();
   const freshOpening =
     v.phase === "playing" &&
     !v.event &&
@@ -311,7 +312,6 @@ function receive(v: View) {
     !v.disconnected &&
     !document.hidden &&
     (!state || state.roundId !== v.roundId || state.phase === "waiting");
-  restoringSeat = false;
   if (v.phase !== "playing" || v.pausedBy !== null || v.disconnected)
     closeChoices();
   if (
@@ -322,11 +322,9 @@ function receive(v: View) {
     v.closed ||
     document.hidden
   ) {
-    resync = false;
     applyImmediately(v);
     return;
   }
-  resync = false;
   queue.push({ view: v, opening: freshOpening });
   if (queue.length > 4) {
     applyImmediately(v);
@@ -340,7 +338,6 @@ const playerName = (player?: PlayerView) =>
   player
     ? translateMessage(player.nameMessage, player.name)
     : t("ui.otherPlayer");
-const roomFromUrl = () => new URL(location.href).searchParams.get("room");
 const esc = (s: string) =>
   s.replace(
     /[&<>"']/g,
@@ -351,20 +348,6 @@ const esc = (s: string) =>
   );
 const dialog = (id: string) =>
   document.querySelector<HTMLDialogElement>(`#${id}`)!;
-const get = (k: string) => {
-  try {
-    return sessionStorage.getItem(k);
-  } catch {
-    return null;
-  }
-};
-const set = (k: string, v: string) => {
-  try {
-    sessionStorage.setItem(k, v);
-  } catch {
-    toast(t("ui.storageFailure"));
-  }
-};
 function toast(message: string) {
   const el = document.querySelector<HTMLElement>("#toast")!;
   el.textContent = message;
@@ -381,7 +364,12 @@ function requestFailed(reply: Extract<Reply, { ok: false }>) {
   );
 }
 function controlFlags() {
-  return { online, busy: commands.busy, presenting, recovering: !!recovery };
+  return {
+    online: session.online,
+    busy: commands.busy,
+    presenting,
+    recovering: session.recovering,
+  };
 }
 async function action(a: selectors.OrdinaryAction) {
   if (!state) return false;
@@ -434,9 +422,9 @@ async function action(a: selectors.OrdinaryAction) {
 }
 function canDeclareUno(v: View | null): boolean {
   return selectors.canDeclareUno(v, {
-    online,
+    online: session.online,
     connected: transport.connected,
-    recovering: !!recovery,
+    recovering: session.recovering,
   });
 }
 function cancelPendingUno() {
@@ -617,7 +605,7 @@ function syncDebugControls() {
   const button = app.querySelector<HTMLButtonElement>("#export-debug");
   const select = app.querySelector<HTMLSelectElement>("#debug-round");
   if (button) {
-    button.disabled = !online || exporting || !select?.value;
+    button.disabled = !session.online || exporting || !select?.value;
     button.textContent = exporting
       ? t("ui.debugExporting")
       : t("ui.debugExport");
@@ -630,7 +618,7 @@ function card(c: Card, button = false, enabled = false) {
 }
 function turnInfo(v: View) {
   const { busy } = commands;
-  if (recovery)
+  if (session.recovering)
     return {
       mode: "paused",
       title: t("ui.turnReconnecting"),
@@ -644,7 +632,7 @@ function turnInfo(v: View) {
       hint: t("ui.nextRoundHint"),
       icon: "✓",
     };
-  if (!online || v.disconnected || v.pausedBy !== null)
+  if (!session.online || v.disconnected || v.pausedBy !== null)
     return {
       mode: "paused",
       title: t("ui.gamePaused"),
@@ -757,13 +745,14 @@ function languageSelect() {
     .join("")}</select></label>`;
 }
 function header() {
+  const { online } = session;
   const version = appVersion ?? t("ui.development");
   return `<header><a href="/" class="brand" id="brand"><span class="brand-mark">U<span>!</span></span><span class="brand-title">UNO<small>NO MERCY</small></span><span class="app-version" id="app-version" title="${tx("ui.version", { version, commit: buildCommit })}" aria-label="${tx("ui.versionLabel", { version, commit: buildCommit })}"><span>${esc(version)}</span><span>${esc(buildCommit)}</span></span></a><div class="header-actions"><span class="connection"><i class="${online ? "" : "off"}"></i>${tx(online ? "ui.connected" : "ui.connecting")}</span>${languageSelect()}<button class="ghost compact sound-toggle" id="toggle-sound" aria-label="${tx("ui.soundToggle")}" aria-pressed="${gameAudio.enabled}">${soundButtonContent()}</button><button class="ghost compact" id="open-rules">${tx("ui.rules")}</button>${state ? `<button class="ghost compact" id="leave-room">${tx("ui.leave")}</button>` : ""}</div></header>`;
 }
 function home() {
   const { busy } = commands;
-  const room = roomFromUrl();
-  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${tx(recovery ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${tx(recovery ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
+  const { room, online, recovering } = session;
+  return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(session.name)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
 
 function occupiedPlayers(v: View) {
@@ -782,7 +771,8 @@ function readyControls(v: View, finished = false) {
     v.canStart ??
     (players.length >= 2 &&
       players.every((p) => p.connected && (p.ready ?? p.rematch)));
-  const unavailable = busy || !online || presenting || !!recovery;
+  const unavailable =
+    busy || !session.online || presenting || session.recovering;
   const status =
     players.length < 2
       ? t("ui.needTwo")
@@ -814,6 +804,7 @@ function waiting(v: View) {
   )}</div>${readyControls(v)}<div class="invite"><input aria-label="${tx("ui.inviteLink")}" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">${tx("ui.copyInvite")}</button></div><p class="small-note">${tx("ui.roomFootnote")}</p></main>`;
 }
 function debugControls(v: View) {
+  const { online } = session;
   const rounds = v.debugRounds ?? [];
   if (!rounds.length) return "";
   const selected = debugExport.selectedRound(v);
@@ -846,6 +837,7 @@ function opponentSeats(v: View) {
     .join("")}</div>`;
 }
 function table(v: View) {
+  const { online } = session;
   const { busy } = commands;
   const me = v.players[v.me],
     myTurn = v.turn === v.me && !me.eliminated,
@@ -1009,21 +1001,14 @@ function render(force = false) {
       toast(t("ui.inviteCopyManual"));
     }
   });
-  on("new-room", "click", () => {
-    if (commands.busy || joining) return;
-    cancelRecovery();
-    history.replaceState(null, "", "/");
-    render();
-  });
+  on("new-room", "click", session.newRoom);
   on("back-home", "click", () => leaveRoom());
   on("entry", "submit", async (e) => {
     e.preventDefault();
-    if (commands.busy) return;
     const name = document
       .querySelector<HTMLInputElement>("#name")!
       .value.trim();
-    set("uno-name", name);
-    await enter(name, roomFromUrl());
+    await session.enter(name);
   });
   if (gameScreen && state) {
     const sameHand = handRound === state.roundId;
@@ -1154,61 +1139,10 @@ function renderHand() {
       .querySelector<HTMLElement>(`[data-card="${focusedCard}"]`)
       ?.focus({ preventScroll: true });
 }
-async function enter(name: string, room: string | null) {
-  if (joining) return;
-  stoppedRecoveryRoom = null;
-  const token = room ? get(`uno-token-${room}`) : null;
-  if (room && token) {
-    if (recovery?.room !== room || recovery.token !== token) {
-      cancelRecovery();
-      recovery = {
-        room,
-        token,
-        name,
-        until: Date.now() + RECONNECT_GRACE_MS - 5_000,
-      };
-    }
-    if (Date.now() >= recovery.until) {
-      retryRecovery(recovery);
-      return;
-    }
-  } else cancelRecovery();
-  const attempt = recovery;
-  joining = true;
-  restoringSeat = !!token;
-  try {
-    const r = await commands.send(
-      room
-        ? { type: "join", name, room, ...(token ? { token } : {}) }
-        : { type: "create", name },
-      !!attempt,
-    );
-    if (attempt && recovery !== attempt) return;
-    if (r.ok && r.room && r.token) {
-      cancelRecovery();
-      set(`uno-token-${r.room}`, r.token);
-      history.replaceState(null, "", `/?room=${encodeURIComponent(r.room)}`);
-    } else if (!r.ok) {
-      const retry =
-        attempt &&
-        (r.message?.key === "server.error.seatInUse" ||
-          ["offline", "timeout"].includes(r.error));
-      if (!retry) {
-        if (attempt) stoppedRecoveryRoom = attempt.room;
-        cancelRecovery();
-      }
-      applyImmediately(null);
-      if (retry) retryRecovery(attempt);
-    }
-  } finally {
-    joining = false;
-    render();
-  }
-}
 async function openRules() {
   cancelPendingUno();
   if (
-    online &&
+    session.online &&
     state?.phase === "playing" &&
     !state.players[state.me].eliminated &&
     state.pausedBy === null
@@ -1298,15 +1232,7 @@ on("target-options", "click", (event) => {
 });
 async function leaveRoom() {
   cancelPendingUno();
-  if (commands.busy) return;
-  cancelRecovery();
-  const r = await commands.send({ type: "leave" });
-  if (!r.ok) return;
-  if (state) sessionStorage.removeItem(`uno-token-${state.room}`);
-  applyImmediately(null);
-  history.replaceState(null, "", "/");
-  dialog("leave").close();
-  render();
+  if (await session.leave(state?.room ?? null)) dialog("leave").close();
 }
 function countdown() {
   const el = document.querySelector("#countdown");
@@ -1452,19 +1378,6 @@ on("color-options", "click", async (event) => {
     }
   } else await action({ type: "roulette", color });
 });
-function onConnect() {
-  resync = true;
-  online = true;
-  render();
-  const room = roomFromUrl();
-  if (room && room !== stoppedRecoveryRoom && get(`uno-token-${room}`))
-    void enter(get("uno-name") ?? "", room);
-}
-function onDisconnect() {
-  online = false;
-  resync = true;
-  applyImmediately(latest);
-}
 document.addEventListener("visibilitychange", () => {
   if (document.hidden && latest) applyImmediately(latest);
   if (!document.hidden) updateSoundButton();
