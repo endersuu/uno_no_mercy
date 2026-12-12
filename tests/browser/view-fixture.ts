@@ -5,6 +5,8 @@ import type { Reply, RoomAction, View } from "../../src/shared/types";
 
 export interface FixtureCommand {
   type: string;
+  room?: string;
+  token?: string;
   revision: number;
   action?: RoomAction;
 }
