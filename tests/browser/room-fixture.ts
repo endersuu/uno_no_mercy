@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { Rooms } from "../../src/server/rooms";
 import { failureReply } from "../../src/server/messages";
-import type { Card, RoomAction } from "../../src/shared/types";
+import type { Card, Reply, RoomAction } from "../../src/shared/types";
 import { mountView, type FixtureCommand } from "./view-fixture";
 
 export const card = (
@@ -90,12 +90,23 @@ export function match(playerCount = 2, ownCount = 2) {
     async mount(page: Page, seat = 0) {
       await mountView(page, view(seat), undefined, async (_event, command) => {
         commands.push({ seat, command });
+        let reply: Reply = {
+          ok: true,
+          room: host.room,
+          token: `fixture-${seat}`,
+        };
         try {
           await before?.(seat, command);
           if (command.type === "action" && command.action) {
             rooms.update(`seat-${seat}`, command.revision, command.action);
             await publish();
           }
+          if (command.type === "debug-export")
+            reply = {
+              ok: true,
+              snapshot: rooms.debugSnapshot(`seat-${seat}`, command.roundId),
+            };
+          if (command.type === "leave") rooms.leave(`seat-${seat}`);
           if (command.type === "join" && command.room) {
             const restored = rooms.join(
               command.room,
@@ -111,7 +122,7 @@ export function match(playerCount = 2, ownCount = 2) {
         }
         // Once published, a lost ACK is a transport failure, not a rejected move.
         await after?.(seat, command);
-        return { ok: true, room: host.room, token: `fixture-${seat}` };
+        return reply;
       });
       pages.set(seat, page);
     },

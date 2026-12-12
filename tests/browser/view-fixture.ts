@@ -6,6 +6,7 @@ import type { Reply, RoomAction, View } from "../../src/shared/types";
 export interface FixtureCommand {
   type: string;
   room?: string;
+  roundId?: string;
   token?: string;
   revision: number;
   action?: RoomAction;
@@ -39,7 +40,9 @@ async function fixtureBundle() {
               let initial = true;
               window.__viewportCommands = [];
               window.__viewportRequests = [];
+              window.__viewportEvents = [];
               const emit = (name, value) => {
+                if (name !== 'state') window.__viewportEvents.push(name);
                 const handlers = listeners.get(name) ?? [];
                 for (const fn of handlers) fn(value);
                 return handlers.length;
@@ -65,7 +68,11 @@ async function fixtureBundle() {
                 async emitWithAck(name, command, timeoutMs) {
                   window.__viewportRequests.push({ name, kind: command.action?.type ?? command.type, timeoutMs });
                   window.__viewportCommands.push(structuredClone(command));
-                  if (window.__viewportTransport) return window.__viewportTransport(name, command);
+                  if (window.__viewportTransport) {
+                    const reply = await window.__viewportTransport(name, command);
+                    if (reply.ok) window.__viewportEvents.push('ack:' + command.type);
+                    return reply;
+                  }
                   const action = command.action;
                   if (action?.type === 'pause' || action?.type === 'resume') {
                     view = { ...view, revision: view.revision + 1, pausedBy: action.type === 'pause' ? 0 : null };

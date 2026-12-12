@@ -15,6 +15,8 @@ interface Handlers {
   state(view: View): void;
 }
 
+export type Transport = ReturnType<typeof createTransport>;
+
 export function createTransport(
   analytics: ClientAnalytics,
   handlers: Handlers,

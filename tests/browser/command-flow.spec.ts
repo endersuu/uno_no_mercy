@@ -123,3 +123,70 @@ test("a pending debug export keeps its longer timeout without blocking play or U
     exportAck.resolve();
   }
 });
+
+test("a debug export timeout allows retry without reconnecting", async ({
+  page,
+}) => {
+  const room = match();
+  room.afterCommand(async (_seat, command) => {
+    if (command.type === "debug-export")
+      throw new Error("operation has timed out");
+  });
+  await room.mount(page);
+  await page.locator(".activity summary").click();
+  const button = page.locator("#export-debug");
+  await button.click();
+  await expect(page.locator("#toast")).toContainText("导出未完成");
+  await expect(button).toBeEnabled();
+  await expect(page.locator("#debug-round")).toBeEnabled();
+
+  room.afterCommand(undefined);
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    button.click(),
+  ]);
+  expect(await download.failure()).toBeNull();
+  expect(await page.evaluate(() => (window as any).__viewportEvents)).toEqual([
+    "connect",
+    "ack:debug-export",
+  ]);
+  expect(room.commands.map(({ command }) => command.type)).toEqual([
+    "debug-export",
+    "debug-export",
+  ]);
+});
+
+test("a successful export delivered after leaving the room is ignored", async ({
+  page,
+}) => {
+  const room = match();
+  const ack = deferred();
+  room.afterCommand(async (_seat, command) => {
+    if (command.type === "debug-export") await ack.promise;
+  });
+  const downloads: string[] = [];
+  page.on("download", (download) =>
+    downloads.push(download.suggestedFilename()),
+  );
+  await room.mount(page);
+  try {
+    await page.locator(".activity summary").click();
+    await page.locator("#export-debug").click();
+    await expect(page.locator("#export-debug")).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+    await page.locator("#leave-room").click();
+    await page.locator("#confirm-leave").click();
+    await expect(page.locator("#entry")).toBeVisible();
+  } finally {
+    ack.resolve();
+  }
+  // Observe the old success in the browser before checking for side effects.
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__viewportEvents))
+    .toEqual(["connect", "ack:leave", "ack:debug-export"]);
+  await expect(page.locator("#toast")).toBeEmpty();
+  await expect(page.locator("a[download]")).toHaveCount(0);
+  expect(downloads).toEqual([]);
+});

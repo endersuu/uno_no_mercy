@@ -1,4 +1,6 @@
-import { createTransport, type Command } from "./transport";
+import { createTransport } from "./transport";
+import { createCommands } from "./commands";
+import { createDebugExport } from "./debug-export";
 import {
   COLORS,
   RECONNECT_GRACE_MS,
@@ -54,9 +56,23 @@ const transport = createTransport(collectAnalytics(), {
   disconnect: onDisconnect,
   state: receive,
 });
-let state: View | null = null,
-  busy = false,
-  online = false,
+const commands = createCommands(transport, {
+  syncControls,
+  render,
+  toast,
+  requestFailed,
+});
+const debugExport = createDebugExport(transport, {
+  syncControls: syncDebugControls,
+  toast,
+  requestFailed,
+});
+let state: View | null = null;
+function setDisplayed(view: View | null) {
+  state = view;
+  debugExport.setRoom(view?.room ?? null);
+}
+let online = false,
   joining = false;
 let pending: Card | null = null;
 let colorRevision: number | null = null;
@@ -73,8 +89,6 @@ let handPageSize = 1;
 let handRound: string | null = null;
 let handObserver: ResizeObserver | null = null;
 let restoringSeat = false;
-let debugSelection: { room: string; roundId: string } | null = null;
-let debugRequest: { room: string; roundId: string } | null = null;
 interface Recovery {
   room: string;
   token: string;
@@ -118,7 +132,6 @@ let motionAbort = new AbortController();
 let resync = true;
 let feedback: Feedback | null = null;
 let freshCards = new Set<string>();
-let pendingAction: Action | null = null;
 interface PendingPlay {
   room: string;
   roundId: string | null;
@@ -143,6 +156,7 @@ let toastTimer: ReturnType<typeof setTimeout>;
 let renderedLanguage = "";
 let renderedPreference = "";
 function syncControls() {
+  const { busy, pendingAction } = commands;
   app.classList.toggle("is-pending", busy);
   app.dataset.animating = String(presenting);
   updateTurnUI();
@@ -205,7 +219,7 @@ function applyImmediately(
   presenting = false;
   freshCards.clear();
   closeChoices();
-  state = v;
+  setDisplayed(v);
   latest = v;
   if (v) feedback = v.phase === "waiting" ? null : describeEvent(v);
   else feedback = null;
@@ -228,7 +242,7 @@ async function presentQueue() {
         next.event.id !== previous.event?.id;
       if (item.opening) {
         roundOpening = true;
-        state = next;
+        setDisplayed(next);
         feedback = {
           title: t("ui.openingTitle"),
           detail: t("ui.openingDescription"),
@@ -258,7 +272,7 @@ async function presentQueue() {
           : [],
       );
       lastPrevious = previous;
-      state = next;
+      setDisplayed(next);
       if (
         !previous ||
         previous.phase === "waiting" ||
@@ -358,35 +372,16 @@ function toast(message: string) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove("show"), 4500);
 }
-async function command(data: Command, recovering = false): Promise<Reply> {
-  if (!transport.connected) {
-    toast(t("ui.networkOffline"));
-    return { ok: false, error: "offline" };
-  }
-  busy = true;
-  syncControls();
-  try {
-    const r = await transport.request(data, 6000);
-    if (!r.ok && !(recovering && r.message?.key === "server.error.seatInUse"))
-      toast(
-        translateMessage(
-          r.message,
-          getLocale() === "zh-CN" ? r.error : t("ui.requestFailed"),
-        ),
-      );
-    return r;
-  } catch {
-    toast(t("ui.requestUnconfirmed"));
-    transport.disconnect();
-    transport.connect();
-    return { ok: false, error: "timeout" };
-  } finally {
-    busy = false;
-    render();
-  }
+function requestFailed(reply: Extract<Reply, { ok: false }>) {
+  toast(
+    translateMessage(
+      reply.message,
+      getLocale() === "zh-CN" ? reply.error : t("ui.requestFailed"),
+    ),
+  );
 }
 function controlFlags() {
-  return { online, busy, presenting, recovering: !!recovery };
+  return { online, busy: commands.busy, presenting, recovering: !!recovery };
 }
 async function action(a: selectors.OrdinaryAction) {
   if (!state) return false;
@@ -397,8 +392,6 @@ async function action(a: selectors.OrdinaryAction) {
     controlFlags(),
   );
   if (revision === null) return false;
-  if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
-    pendingAction = a as Action;
   let play: PendingPlay | null = null;
   if (a.type === "play") {
     let resolve!: PendingPlay["resolve"];
@@ -424,7 +417,7 @@ async function action(a: selectors.OrdinaryAction) {
   }
   let accepted = false;
   try {
-    const r = await command({
+    const r = await commands.send({
       type: "action",
       revision,
       action: a,
@@ -433,7 +426,6 @@ async function action(a: selectors.OrdinaryAction) {
     if (!r.ok) render();
     return r.ok;
   } finally {
-    pendingAction = null;
     if (play) {
       if (pendingPlay === play) pendingPlay = null;
       play.resolve(accepted);
@@ -541,7 +533,7 @@ function declareUno() {
   const key = `${v.room}:${v.roundId}:${v.revision}`;
   if (submittedUno === key) return;
   submittedUno = key;
-  // This is deliberately separate from command(): a manual UNO call must not
+  // This is deliberately separate from commands.send(): a manual UNO call must not
   // wait for card animation or disable the local sound button.
   const request = (async () => {
     try {
@@ -621,7 +613,7 @@ function pressUno() {
   });
 }
 function syncDebugControls() {
-  const exporting = !!debugRequest && debugRequest.room === state?.room;
+  const { exporting } = debugExport;
   const button = app.querySelector<HTMLButtonElement>("#export-debug");
   const select = app.querySelector<HTMLSelectElement>("#debug-round");
   if (button) {
@@ -633,75 +625,11 @@ function syncDebugControls() {
   }
   if (select) select.disabled = exporting;
 }
-async function exportDebug() {
-  const roundId = app.querySelector<HTMLSelectElement>("#debug-round")?.value;
-  if (!state || !roundId || debugRequest) return;
-  if (!transport.connected) {
-    toast(t("ui.debugOffline"));
-    return;
-  }
-  const request = { room: state.room, roundId };
-  debugRequest = request;
-  syncDebugControls();
-  try {
-    const reply = await transport.request(
-      { type: "debug-export", roundId },
-      20_000,
-    );
-    if (debugRequest !== request || state?.room !== request.room) return;
-    if (!reply.ok) {
-      toast(
-        translateMessage(
-          reply.message,
-          getLocale() === "zh-CN" ? reply.error : t("ui.requestFailed"),
-        ),
-      );
-      return;
-    }
-    const snapshot = reply.snapshot;
-    if (
-      !snapshot ||
-      snapshot.room !== request.room ||
-      snapshot.round.roundId !== request.roundId
-    ) {
-      toast(t("ui.debugMissing"));
-      return;
-    }
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(snapshot, null, 2)], {
-        type: "application/json;charset=utf-8",
-      }),
-    );
-    const link = document.createElement("a");
-    const safeId = snapshot.round.roundId.replace(/[^a-zA-Z0-9_-]/g, "_");
-    link.href = url;
-    link.download = `uno-round-${snapshot.round.round}-${safeId}.json`;
-    link.hidden = true;
-    document.body.append(link);
-    try {
-      link.click();
-    } finally {
-      // Safari may consume the Blob URL after the click handler has finished.
-      setTimeout(() => {
-        link.remove();
-        URL.revokeObjectURL(url);
-      }, 60_000);
-    }
-    toast(snapshot.complete ? t("ui.debugDone") : t("ui.debugPartial"));
-  } catch {
-    if (debugRequest === request && state?.room === request.room)
-      toast(t("ui.debugFailed"));
-  } finally {
-    if (debugRequest === request) {
-      debugRequest = null;
-      syncDebugControls();
-    }
-  }
-}
 function card(c: Card, button = false, enabled = false) {
   return cardMarkup(c, button, enabled, freshCards.has(c.id));
 }
 function turnInfo(v: View) {
+  const { busy } = commands;
   if (recovery)
     return {
       mode: "paused",
@@ -833,6 +761,7 @@ function header() {
   return `<header><a href="/" class="brand" id="brand"><span class="brand-mark">U<span>!</span></span><span class="brand-title">UNO<small>NO MERCY</small></span><span class="app-version" id="app-version" title="${tx("ui.version", { version, commit: buildCommit })}" aria-label="${tx("ui.versionLabel", { version, commit: buildCommit })}"><span>${esc(version)}</span><span>${esc(buildCommit)}</span></span></a><div class="header-actions"><span class="connection"><i class="${online ? "" : "off"}"></i>${tx(online ? "ui.connected" : "ui.connecting")}</span>${languageSelect()}<button class="ghost compact sound-toggle" id="toggle-sound" aria-label="${tx("ui.soundToggle")}" aria-pressed="${gameAudio.enabled}">${soundButtonContent()}</button><button class="ghost compact" id="open-rules">${tx("ui.rules")}</button>${state ? `<button class="ghost compact" id="leave-room">${tx("ui.leave")}</button>` : ""}</div></header>`;
 }
 function home() {
+  const { busy } = commands;
   const room = roomFromUrl();
   return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${card({ id: "a", kind: "number", color: "green", value: 7 })}${card({ id: "b", kind: "wild10", color: null })}${card({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovery ? 'id="reconnect-status" role="status"' : ""}>${tx(recovery ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(get("uno-name") ?? "")}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovery ? "disabled" : ""}>${tx(recovery ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
@@ -843,6 +772,7 @@ function occupiedPlayers(v: View) {
     .filter((player) => player.occupied ?? player.name !== "等待玩家");
 }
 function readyControls(v: View, finished = false) {
+  const { busy } = commands;
   const players = occupiedPlayers(v),
     me = v.players[v.me];
   const ready = me.ready ?? me.rematch,
@@ -886,12 +816,9 @@ function waiting(v: View) {
 function debugControls(v: View) {
   const rounds = v.debugRounds ?? [];
   if (!rounds.length) return "";
-  const selected =
-    debugSelection?.room === v.room &&
-    rounds.some((r) => r.roundId === debugSelection?.roundId)
-      ? debugSelection.roundId
-      : (v.roundId ?? rounds.at(-1)!.roundId);
-  return `<section class="debug-export" aria-label="${tx("ui.debugTitle")}"><div class="debug-export-controls"><label for="debug-round">${tx("ui.debugRounds")}</label><select id="debug-round">${rounds.map((r) => `<option value="${esc(r.roundId)}" ${r.roundId === selected ? "selected" : ""}>${tx("ui.debugRoundOption", { round: r.round, status: t(r.finishedAt ? "ui.debugFinished" : "ui.debugPlaying"), incomplete: r.complete ? "" : t("ui.debugIncomplete") })}</option>`).join("")}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || debugRequest?.room === v.room ? "disabled" : ""}>${tx(debugRequest?.room === v.room ? "ui.debugExporting" : "ui.debugExport")}</button></div><p id="debug-export-note">${tx("ui.debugExportNote")}</p></section>`;
+  const selected = debugExport.selectedRound(v);
+  const { exporting } = debugExport;
+  return `<section class="debug-export" aria-label="${tx("ui.debugTitle")}"><div class="debug-export-controls"><label for="debug-round">${tx("ui.debugRounds")}</label><select id="debug-round">${rounds.map((r) => `<option value="${esc(r.roundId)}" ${r.roundId === selected ? "selected" : ""}>${tx("ui.debugRoundOption", { round: r.round, status: t(r.finishedAt ? "ui.debugFinished" : "ui.debugPlaying"), incomplete: r.complete ? "" : t("ui.debugIncomplete") })}</option>`).join("")}</select><button class="ghost" id="export-debug" type="button" aria-describedby="debug-export-note" ${!online || exporting ? "disabled" : ""}>${tx(exporting ? "ui.debugExporting" : "ui.debugExport")}</button></div><p id="debug-export-note">${tx("ui.debugExportNote")}</p></section>`;
 }
 
 function opponentSeats(v: View) {
@@ -919,6 +846,7 @@ function opponentSeats(v: View) {
     .join("")}</div>`;
 }
 function table(v: View) {
+  const { busy } = commands;
   const me = v.players[v.me],
     myTurn = v.turn === v.me && !me.eliminated,
     paused = v.pausedBy !== null || v.disconnected || !online,
@@ -995,9 +923,6 @@ function render(force = false) {
           : "";
     document.querySelector("#toast")?.classList.remove("show");
   }
-  if (debugRequest && debugRequest.room !== state?.room) debugRequest = null;
-  if (debugSelection && debugSelection.room !== state?.room)
-    debugSelection = null;
   handObserver?.disconnect();
   const handScrollTop = app.querySelector<HTMLElement>(".hand")?.scrollTop ?? 0;
   const gameScreen = !!state && state.phase !== "waiting";
@@ -1060,13 +985,12 @@ function render(force = false) {
   on("draw", "click", () => action({ type: "draw" }));
   on("challenge", "click", () => action({ type: "challenge" }));
   on("debug-round", "change", (e) => {
-    if (state)
-      debugSelection = {
-        room: state.room,
-        roundId: (e.target as HTMLSelectElement).value,
-      };
+    debugExport.select((e.target as HTMLSelectElement).value);
   });
-  on("export-debug", "click", () => void exportDebug());
+  on("export-debug", "click", () => {
+    const roundId = app.querySelector<HTMLSelectElement>("#debug-round")?.value;
+    void debugExport.download(roundId);
+  });
   on("uno", "click", pressUno);
   on("catch", "click", () => {
     if (!state) return;
@@ -1086,7 +1010,7 @@ function render(force = false) {
     }
   });
   on("new-room", "click", () => {
-    if (busy || joining) return;
+    if (commands.busy || joining) return;
     cancelRecovery();
     history.replaceState(null, "", "/");
     render();
@@ -1094,7 +1018,7 @@ function render(force = false) {
   on("back-home", "click", () => leaveRoom());
   on("entry", "submit", async (e) => {
     e.preventDefault();
-    if (busy) return;
+    if (commands.busy) return;
     const name = document
       .querySelector<HTMLInputElement>("#name")!
       .value.trim();
@@ -1137,11 +1061,12 @@ function render(force = false) {
   countdown();
 }
 function changeHandPage(page: number) {
-  if (busy || presenting) return;
+  if (commands.busy || presenting) return;
   handPage = page;
   renderHand();
 }
 function renderHand() {
+  const { busy } = commands;
   const hand = app.querySelector<HTMLElement>(".hand");
   if (!hand || !state) return;
   const v = state;
@@ -1252,7 +1177,7 @@ async function enter(name: string, room: string | null) {
   joining = true;
   restoringSeat = !!token;
   try {
-    const r = await command(
+    const r = await commands.send(
       room
         ? { type: "join", name, room, ...(token ? { token } : {}) }
         : { type: "create", name },
@@ -1293,7 +1218,12 @@ async function openRules() {
   if (!dialog("rules").open) dialog("rules").showModal();
 }
 function chooseColor(c: Card | null) {
-  if (!state || busy || presenting || state.players[state.me].eliminated)
+  if (
+    !state ||
+    commands.busy ||
+    presenting ||
+    state.players[state.me].eliminated
+  )
     return;
   pending = c;
   colorRevision = state.revision;
@@ -1322,7 +1252,7 @@ function chooseTargets(
 ) {
   if (
     !state ||
-    busy ||
+    commands.busy ||
     presenting ||
     state.players[state.me].eliminated ||
     !targets.length
@@ -1368,9 +1298,9 @@ on("target-options", "click", (event) => {
 });
 async function leaveRoom() {
   cancelPendingUno();
-  if (busy) return;
+  if (commands.busy) return;
   cancelRecovery();
-  const r = await command({ type: "leave" });
+  const r = await commands.send({ type: "leave" });
   if (!r.ok) return;
   if (state) sessionStorage.removeItem(`uno-token-${state.room}`);
   applyImmediately(null);
