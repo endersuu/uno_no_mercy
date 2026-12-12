@@ -6,9 +6,9 @@ import {
   type View,
   type Reply,
   type Action,
-  type RoomAction,
   type PlayerView,
 } from "../shared/types";
+import * as selectors from "./selectors";
 import { getRules, getCardGuide } from "./rules";
 import {
   t,
@@ -385,14 +385,18 @@ async function command(data: object, recovering = false): Promise<Reply> {
     render();
   }
 }
-async function action(a: RoomAction) {
-  if (
-    !state ||
-    busy ||
-    recovery ||
-    (presenting && !["pause", "resume"].includes(a.type))
-  )
-    return false;
+function controlFlags() {
+  return { online, busy, presenting, recovering: !!recovery };
+}
+async function action(a: selectors.OrdinaryAction) {
+  if (!state) return false;
+  const revision = selectors.actionRevision(
+    a.type,
+    state,
+    latest,
+    controlFlags(),
+  );
+  if (revision === null) return false;
   if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
     pendingAction = a as Action;
   let play: PendingPlay | null = null;
@@ -422,9 +426,7 @@ async function action(a: RoomAction) {
   try {
     const r = await command({
       type: "action",
-      revision: ["pause", "resume"].includes(a.type)
-        ? (latest?.revision ?? state.revision)
-        : state.revision,
+      revision,
       action: a,
     });
     accepted = r.ok;
@@ -439,18 +441,11 @@ async function action(a: RoomAction) {
   }
 }
 function canDeclareUno(v: View | null): boolean {
-  return (
-    !!v &&
-    v.phase === "playing" &&
-    v.hand.length === 1 &&
-    v.unoNeeded &&
-    !v.players[v.me].eliminated &&
-    v.pausedBy === null &&
-    !v.disconnected &&
-    online &&
-    socket.connected &&
-    !recovery
-  );
+  return selectors.canDeclareUno(v, {
+    online,
+    connected: socket.connected,
+    recovering: !!recovery,
+  });
 }
 function cancelPendingUno() {
   if (pendingPlay) pendingPlay.unoCanceled = true;
@@ -929,8 +924,7 @@ function table(v: View) {
     myTurn = v.turn === v.me && !me.eliminated,
     paused = v.pausedBy !== null || v.disconnected || !online,
     ended = v.phase === "finished",
-    canAct =
-      !paused && !ended && !me.eliminated && !busy && !presenting && !recovery,
+    canAct = selectors.canUsePlayControls(v, controlFlags()),
     showChallenge = myTurn && v.challenge && !ended;
   const players = occupiedPlayers(v),
     playerCount = v.players.filter(
@@ -1173,15 +1167,7 @@ function renderHand() {
   handPage = Math.max(0, Math.min(pages - 1, handPage));
   const start = handPage * handPageSize;
   const visible = v.hand.slice(start, start + handPageSize);
-  const canAct =
-    online &&
-    !v.disconnected &&
-    v.pausedBy === null &&
-    v.phase === "playing" &&
-    !v.players[v.me].eliminated &&
-    !busy &&
-    !presenting &&
-    !recovery;
+  const canAct = selectors.canUsePlayControls(v, controlFlags());
   hand.innerHTML = visible
     .map((c) => card(c, true, canAct && v.playable.includes(c.id)))
     .join("");
