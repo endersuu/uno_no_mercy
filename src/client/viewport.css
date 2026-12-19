@@ -395,7 +395,7 @@ body.game-screen {
   padding: 8px;
   overflow: auto;
 }
-.game-screen .round-notice:empty {
+.game-screen .round-notice:not(:has(> *)) {
   display: none;
 }
 .game-screen .pause-banner,
@@ -836,9 +836,6 @@ body.game-screen {
     padding: 6px 9px;
     font-size: 10px;
   }
-  .game-screen .connection {
-    display: none;
-  }
   .game-screen .game {
     --table-card-width: 54px;
     grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
@@ -973,7 +970,7 @@ body {
     env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
-/* Portrait phones show the entire hand; only unusually short screens scroll it. */
+/* Portrait phones stack the board, hand, and controls. */
 @media (max-width: 650px) and (orientation: portrait) {
   .game-screen header {
     height: 44px;
@@ -1114,19 +1111,10 @@ body {
     min-height: 32px;
     padding: 5px 7px;
   }
-  .game-screen .hand-navigation {
-    display: none;
-  }
   .game-screen .hand {
     padding: 6px 4px 12px;
     gap: 10px 4px;
-    align-content: flex-start;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    /* Use native scrolling without the legacy iOS compositing opt-in. */
-    scrollbar-width: thin;
-    touch-action: pan-y pinch-zoom;
+    align-content: center;
   }
   .game-screen .hand .card.uno-card {
     border-radius: 6px;
@@ -1285,7 +1273,7 @@ body {
 }
 /* Keep the detailed challenge button from taking a card row on short phones. */
 @media (max-width: 650px) and (min-height: 501px) and (max-height: 700px) and (orientation: portrait) {
-  .game-screen .game:has(#challenge) {
+  .game-screen .game:not(.multiplayer):has(#challenge) {
     --table-card-width: 40px;
     grid-template-rows: 44px 112px minmax(0, 1fr) 18px;
   }
@@ -1415,8 +1403,7 @@ body {
   }
 }
 @media (max-width: 900px) and (max-height: 720px) and (min-height: 501px) {
-  .game-screen .game.multiplayer,
-  .game-screen .game.multiplayer:has(#challenge) {
+  .game-screen .game.multiplayer {
     --table-card-width: 44px;
     grid-template-rows: 48px 202px minmax(0, 1fr) 20px;
   }
@@ -1492,23 +1479,6 @@ body {
     font-size: 9px;
     white-space: normal;
     line-height: 1.25;
-  }
-  html:not([lang="zh-CN"]) .game-screen .play-controls:has(.penalty-action) {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px;
-  }
-  html:not([lang="zh-CN"])
-    .game-screen
-    .play-controls:has(.penalty-action)
-    .check-label {
-    min-height: 25px;
-  }
-  html:not([lang="zh-CN"])
-    .game-screen
-    .play-controls:has(.penalty-action)
-    .button-row {
-    width: 100%;
   }
   html:not([lang="zh-CN"]) .game-screen .penalty-action {
     flex: 1;
@@ -1622,6 +1592,10 @@ html .game-screen .game .play-controls {
   .game-screen .hand {
     grid-column: 1;
     grid-row: 2;
+  }
+  .game-screen .is-spectator .hand,
+  .game-screen .spectator-read-only {
+    grid-column: 1 / -1;
   }
   .game-screen .uno-control {
     --uno-cap-size: 76px;
@@ -1770,6 +1744,11 @@ html .game-screen .game .play-controls {
     padding: 4px 5px;
   }
 }
+@media (max-height: 500px), (max-width: 760px) {
+  .game-screen .connection {
+    display: none;
+  }
+}
 @media (max-height: 500px) and (min-width: 560px) {
   .game-screen .game-heading .room-members > summary {
     min-height: 32px;
@@ -1777,10 +1756,137 @@ html .game-screen .game .play-controls {
     font-size: 10px;
   }
   .game-screen .game:has(.game-heading .room-members) .turn-banner {
-    padding-right: 200px;
+    padding-right: 232px;
   }
   .game-screen .multiplayer .opponents[data-count="7"] .avatar,
   .game-screen .multiplayer .opponents[data-count="8"] .avatar {
     display: none;
+  }
+}
+
+/* Compact hands keep the entire SVG and the accessible name of each card. */
+.game-screen .hand.compact-hand {
+  gap: 5px 4px;
+  padding: 5px 3px;
+  align-content: center;
+}
+.game-screen .compact-hand .uno-action-label {
+  display: none;
+}
+.game-screen .compact-hand .card.uno-card {
+  border-radius: calc(var(--hand-card-width) * 0.12);
+}
+.game-screen .compact-hand .card.uno-card:enabled {
+  transform: none;
+  outline-width: 2px;
+  outline-offset: 0;
+  box-shadow: 0 2px 3px #25462526;
+}
+.game-screen .compact-hand .card.uno-card:enabled:is(:hover, :focus-visible) {
+  transform: translateY(-2px);
+}
+
+@media (orientation: portrait) and (max-width: 650px) and (max-height: 720px) {
+  .game-screen .game.multiplayer:has(.ring-table) {
+    grid-template-rows: 48px clamp(177px, 29dvh, 200px) minmax(0, 1fr) 18px;
+  }
+  .game-screen .uno-control {
+    --uno-cap-size: 62px;
+  }
+  .game-screen .uno-lettering {
+    font-size: 23px;
+  }
+  html .game-screen .game .play-controls {
+    padding-block: 4px;
+  }
+  .game-screen .hand-heading {
+    min-height: 26px;
+  }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  .game-screen .hand.compact-hand {
+    gap: 4px 3px;
+    padding: 4px 2px;
+  }
+}
+
+/* A short landscape tablet also needs the two-column board. */
+@media (min-width: 560px) and (max-width: 900px) and (min-height: 501px) and (max-height: 650px) and (orientation: landscape) {
+  .game-screen .game:has(.game-heading .room-members) .turn-banner {
+    padding-right: 270px;
+    padding-block: 0;
+  }
+  .game-screen .game,
+  .game-screen .game.multiplayer {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    grid-template-rows: 52px minmax(0, 1fr) 20px;
+    grid-template-areas: "turn turn" "table hand" "activity activity";
+  }
+}
+@media (min-width: 560px) and (max-height: 375px) {
+  .game-screen .turn-banner {
+    padding-block: 0;
+  }
+  .game-screen .turn-banner b,
+  .game-screen .turn-banner p {
+    line-height: 1.1;
+  }
+  .game-screen .game {
+    padding: 2px 6px;
+    gap: 2px 5px;
+    grid-template-rows: 42px minmax(0, 1fr) 18px;
+  }
+  .game-screen .hand-section {
+    padding: 3px 5px;
+    gap: 2px 5px;
+  }
+  .game-screen .hand.compact-hand {
+    gap: 3px;
+    padding: 2px;
+  }
+  .game-screen .uno-control {
+    --uno-cap-size: 62px;
+  }
+  .game-screen .uno-lettering {
+    font-size: 23px;
+  }
+  .game-screen .play-controls button.penalty-action {
+    min-height: 44px;
+    padding: 1px 4px;
+    gap: 0;
+  }
+  .game-screen .penalty-outcome {
+    line-height: 1.15;
+  }
+}
+@media (orientation: portrait) and (max-height: 575px) {
+  .game-screen .hand.compact-hand {
+    padding: 2px;
+    gap: 3px;
+  }
+  .game-screen .play-controls button.penalty-action {
+    padding: 2px 3px;
+  }
+  .game-screen .play-controls .penalty-outcome {
+    line-height: 1.15;
+  }
+  .game-screen .play-controls .button-row #challenge {
+    flex-grow: 1.4;
+  }
+}
+@media (orientation: portrait) and (max-height: 555px) {
+  .game-screen .game.multiplayer:has(.ring-table) {
+    padding-block: 2px;
+    gap: 2px;
+    grid-template-rows: 46px 157px minmax(0, 1fr) 18px;
+  }
+  .game-screen .game-heading {
+    top: 6px;
+  }
+  .game-screen .hand-section {
+    padding-block: 2px;
+  }
+  html .game-screen .game .play-controls {
+    padding-block: 1px;
   }
 }

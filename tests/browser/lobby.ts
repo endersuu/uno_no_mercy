@@ -34,11 +34,26 @@ export async function assertOpponentsFit(page: Page) {
     const issues: string[] = [];
     const area = document.querySelector(".opponents")!.getBoundingClientRect();
     const table = document.querySelector(".table")!.getBoundingClientRect();
-    const players = [
-      ...document.querySelectorAll<HTMLElement>(".opponent[data-player]"),
-    ].map((node) => ({
-      seat: node.dataset.player,
+    // On a ring the player's own seat (or watched seat) has no data-player.
+    const ring = !!document.querySelector(".ring-seat");
+    const pieces = [
+      ...document.querySelectorAll<HTMLElement>(
+        ring ? ".ring-seat, .seat-arrow" : ".opponent[data-player]",
+      ),
+    ].map((node, index) => ({
+      label: node.classList.contains("seat-arrow")
+        ? `arrow ${index}`
+        : `seat ${node.dataset.seat ?? node.dataset.player}`,
       rect: node.getBoundingClientRect(),
+    }));
+    const obstacles = [
+      ".action-receipt",
+      ".hand-section",
+      ".table-center",
+      ...(ring ? [".draw-pile", ".discard .card", ".draw-pile-count"] : []),
+    ].map((selector) => ({
+      selector,
+      rect: document.querySelector(selector)?.getBoundingClientRect(),
     }));
     const overlaps = (a: DOMRect, b: DOMRect) =>
       Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
@@ -48,33 +63,26 @@ export async function assertOpponentsFit(page: Page) {
       a.right <= b.right + 1 &&
       a.top >= b.top - 1 &&
       a.bottom <= b.bottom + 1;
-    for (const { seat, rect } of players) {
-      if (!inside(rect, area))
-        issues.push(`seat ${seat} leaves opponents area`);
-      if (!inside(rect, table)) issues.push(`seat ${seat} leaves table`);
+    for (const { label, rect } of pieces) {
+      if (!rect.width || !rect.height) issues.push(`${label} has no size`);
+      if (!inside(rect, area)) issues.push(`${label} leaves opponents area`);
+      if (!inside(rect, table)) issues.push(`${label} leaves table`);
       if (
         rect.left < -1 ||
         rect.right > innerWidth + 1 ||
         rect.top < -1 ||
         rect.bottom > innerHeight + 1
       )
-        issues.push(`seat ${seat} leaves viewport`);
-      for (const selector of [
-        ".action-receipt",
-        ".hand-section",
-        ".table-center",
-      ]) {
-        const other = document.querySelector(selector)?.getBoundingClientRect();
+        issues.push(`${label} leaves viewport`);
+      for (const { selector, rect: other } of obstacles) {
         if (other && overlaps(rect, other))
-          issues.push(`seat ${seat} overlaps ${selector}`);
+          issues.push(`${label} overlaps ${selector}`);
       }
     }
-    for (let a = 0; a < players.length; a++)
-      for (let b = a + 1; b < players.length; b++)
-        if (overlaps(players[a].rect, players[b].rect))
-          issues.push(
-            `seats ${players[a].seat} and ${players[b].seat} overlap`,
-          );
+    for (let a = 0; a < pieces.length; a++)
+      for (let b = a + 1; b < pieces.length; b++)
+        if (overlaps(pieces[a].rect, pieces[b].rect))
+          issues.push(`${pieces[a].label} and ${pieces[b].label} overlap`);
     return issues;
   });
   expect(problems).toEqual([]);

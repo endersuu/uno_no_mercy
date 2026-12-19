@@ -22,7 +22,11 @@ async function settled(page: Page) {
 }
 async function assertBoardFits(page: Page) {
   await settled(page);
-  const metrics = await page.evaluate(() => {
+  const metrics = await page.evaluate(async () => {
+    // A rotation updates the viewport CSS first, then the hand's ResizeObserver.
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
     const viewport = { width: innerWidth, height: innerHeight };
     const problems: string[] = [];
     const selectors = [
@@ -50,13 +54,63 @@ async function assertBoardFits(page: Page) {
     const portrait = matchMedia(
       "(max-width: 650px) and (orientation: portrait)",
     ).matches;
-    const scrollingHand =
-      portrait && handNode.scrollHeight > handNode.clientHeight + 1;
+    const cards = [...handNode.querySelectorAll<HTMLElement>("[data-card]")];
+    const total = Number(
+      document.querySelector(".hand-heading h3 > span")!.textContent,
+    );
+    if (total <= 30 && cards.length !== total)
+      problems.push(`only ${cards.length} of ${total} cards rendered`);
+    if (
+      handNode.scrollWidth > handNode.clientWidth + 1 ||
+      handNode.scrollHeight > handNode.clientHeight + 1 ||
+      handNode.scrollTop !== 0 ||
+      handNode.scrollLeft !== 0
+    )
+      problems.push(
+        `hand needs scrolling: ${handNode.scrollWidth}×${handNode.scrollHeight} in ${handNode.clientWidth}×${handNode.clientHeight}`,
+      );
+
+    // Keep the original readability threshold wherever the space permits it.
+    // On compact screens prioritize complete, non-overlapping card faces.
+    const regularWidth = portrait ? 44 : 53;
+    const handStyle = getComputedStyle(handNode);
+    const slots = (extent: number, gap: number, size: number) =>
+      Math.floor((extent + gap) / (size + gap));
+    const columns = slots(
+      handNode.clientWidth -
+        parseFloat(handStyle.paddingLeft) -
+        parseFloat(handStyle.paddingRight),
+      parseFloat(handStyle.columnGap),
+      regularWidth,
+    );
+    const rows = slots(
+      handNode.clientHeight -
+        parseFloat(handStyle.paddingTop) -
+        parseFloat(handStyle.paddingBottom),
+      parseFloat(handStyle.rowGap),
+      regularWidth * 1.5,
+    );
+    const minWidth = columns * rows >= cards.length ? regularWidth : 24;
+    const faces = cards.map((card) => card.getBoundingClientRect());
+    for (const [i, a] of faces.entries()) {
+      for (let j = 0; j < i; j++) {
+        const b = faces[j];
+        if (
+          Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 &&
+          Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1
+        )
+          problems.push(`cards ${i} and ${j} overlap`);
+      }
+    }
     const table = document.querySelector(".table")!.getBoundingClientRect();
     for (const selector of selectors) {
       for (const node of document.querySelectorAll<HTMLElement>(selector)) {
         const style = getComputedStyle(node);
         const rect = node.getBoundingClientRect();
+        // Dense hands can omit the secondary caption. Their SVG artwork,
+        // accessible name and hit target still have to pass the checks below.
+        if (node.matches(".hand .uno-action-label") && style.display === "none")
+          continue;
         if (
           style.display === "none" ||
           style.visibility === "hidden" ||
@@ -66,12 +120,11 @@ async function assertBoardFits(page: Page) {
           problems.push(`${selector} is hidden`);
           continue;
         }
-        const handPart = node.matches(".hand .card, .hand .uno-action-label");
         if (
           rect.left < -1 ||
           rect.right > viewport.width + 1 ||
-          ((!handPart || !scrollingHand) &&
-            (rect.top < -1 || rect.bottom > viewport.height + 1))
+          rect.top < -1 ||
+          rect.bottom > viewport.height + 1
         )
           problems.push(
             `${selector} leaves viewport: ${JSON.stringify(rect.toJSON())}`,
@@ -90,13 +143,15 @@ async function assertBoardFits(page: Page) {
           node.matches(".hand .uno-action-label") &&
           (rect.left < hand.left - 1 ||
             rect.right > hand.right + 1 ||
-            (!scrollingHand &&
-              (rect.top < hand.top - 1 || rect.bottom > hand.bottom + 1)))
+            rect.top < hand.top - 1 ||
+            rect.bottom > hand.bottom + 1)
         )
           problems.push(
             `card caption is clipped by hand area: ${JSON.stringify(rect.toJSON())}`,
           );
         if (node.matches(".hand .card")) {
+          if (!node.getAttribute("aria-label")?.trim())
+            problems.push(`card ${node.dataset.card} has no accessible name`);
           const art = node.querySelector<SVGSVGElement>(".card-art");
           if (!art) problems.push(`card ${node.dataset.card} has no SVG face`);
           else {
@@ -130,31 +185,23 @@ async function assertBoardFits(page: Page) {
                 `card ${node.dataset.card} SVG does not fill its button: ${JSON.stringify({ card: rect.toJSON(), svg: artRect.toJSON() })}`,
               );
           }
-          if (
-            rect.width < (portrait ? 44 : 53) ||
-            rect.height < (portrait ? 66 : 79)
-          )
+          if (rect.width < minWidth || rect.height < Math.floor(minWidth * 1.5))
             problems.push(`card is too small: ${rect.width}x${rect.height}`);
           if (
             rect.left < hand.left - 1 ||
             rect.right > hand.right + 1 ||
-            (!scrollingHand &&
-              (rect.top < hand.top - 1 || rect.bottom > hand.bottom + 1))
+            rect.top < hand.top - 1 ||
+            rect.bottom > hand.bottom + 1
           )
             problems.push(
               `card is clipped by hand area: ${JSON.stringify(rect.toJSON())}`,
             );
-          if (
-            !scrollingHand ||
-            (rect.top >= hand.top && rect.bottom <= hand.bottom)
-          ) {
-            const hit = document.elementFromPoint(
-              rect.x + rect.width / 2,
-              rect.y + rect.height / 2,
-            );
-            if (!hit || !node.contains(hit))
-              problems.push(`card ${node.dataset.card} is covered`);
-          }
+          const hit = document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          );
+          if (!hit || !node.contains(hit))
+            problems.push(`card ${node.dataset.card} is covered`);
         }
       }
     }
@@ -192,114 +239,40 @@ async function assertBoardFits(page: Page) {
   expect(Math.abs(metrics.scrollX)).toBeLessThanOrEqual(1);
   expect(Math.abs(metrics.scrollY)).toBeLessThanOrEqual(1);
 }
-async function visitEveryCard(page: Page) {
-  const ids = new Set<string>();
-  const portrait = await page.evaluate(
-    () => matchMedia("(max-width: 650px) and (orientation: portrait)").matches,
+/** Check one frame before any click, paging or browser auto-scroll can expose a hidden card. */
+async function visibleHandIds(page: Page) {
+  await expect(page.locator(".hand-navigation")).toBeHidden();
+  await assertBoardFits(page);
+  return new Set(
+    await page
+      .locator(".hand [data-card]")
+      .evaluateAll((cards) =>
+        cards.map((node) => node.getAttribute("data-card")!),
+      ),
   );
-  if (portrait) {
-    await expect(page.locator(".hand-navigation")).toBeHidden();
-    const cards = await page
-      .locator(".hand [data-card]")
-      .evaluateAll((nodes) =>
-        nodes.map((node) => node.getAttribute("data-card")!),
-      );
-    for (const id of cards) {
-      const card = page.locator(`.hand [data-card="${id}"]`);
-      await card.scrollIntoViewIfNeeded();
-      const visible = await card.evaluate((node) => {
-        const rect = node.getBoundingClientRect();
-        const hand = node.closest(".hand")!.getBoundingClientRect();
-        const caption = node
-          .querySelector(".uno-action-label")
-          ?.getBoundingClientRect();
-        const hit = document.elementFromPoint(
-          rect.x + rect.width / 2,
-          rect.y + rect.height / 2,
-        );
-        const reachable =
-          rect.top >= hand.top - 1 &&
-          rect.bottom <= hand.bottom + 1 &&
-          rect.left >= hand.left - 1 &&
-          rect.right <= hand.right + 1 &&
-          (!caption || caption.bottom <= hand.bottom + 1) &&
-          !!hit &&
-          node.contains(hit);
-        return {
-          reachable,
-          card: rect.toJSON(),
-          hand: hand.toJSON(),
-          caption: caption?.toJSON(),
-          hit: hit?.tagName,
-        };
-      });
-      expect(
-        visible.reachable,
-        `card ${id} must be fully reachable in the hand scroll area: ${JSON.stringify(visible)}`,
-      ).toBe(true);
-      ids.add(id);
-    }
-    await assertBoardFits(page);
-    return ids;
-  }
-  if (await page.locator("#hand-prev").count()) {
-    while (await page.locator("#hand-prev").isEnabled())
-      await page.locator("#hand-prev").click();
-  }
-  for (let i = 0; i < 24; i++) {
-    await assertBoardFits(page);
-    const visibleCount = await page.locator(".hand [data-card]").count();
-    const totalCount = Number(
-      await page.locator(".hand-heading h3 > span").innerText(),
-    );
-    if (visibleCount === totalCount)
-      await expect(page.locator(".hand-navigation")).toBeHidden();
-    else await expect(page.locator(".hand-navigation")).toBeVisible();
-    for (const id of await page
-      .locator(".hand [data-card]")
-      .evaluateAll((cards) => cards.map((c) => c.getAttribute("data-card")!)))
-      ids.add(id);
-    if (
-      !(await page.locator("#hand-next").count()) ||
-      !(await page.locator("#hand-next").isEnabled())
-    )
-      break;
-    await page.locator("#hand-next").click();
-  }
-  return ids;
 }
 
-/** A large physical UNO pad may require hand scrolling on a short screen.
- * Keep a complete row readable, and require every enabled control to remain
- * a real, unobstructed pointer target rather than imposing a pixel scroll cap.
- */
-async function assertScrollableHandSpace(page: Page) {
-  const geometry = await page.evaluate(() => {
-    const hand = document.querySelector<HTMLElement>(".hand")!;
-    const rowHeight = Math.max(
-      ...[...hand.querySelectorAll<HTMLElement>("[data-card]")].map((node) => {
-        const card = node.getBoundingClientRect();
-        const caption = node.querySelector(".uno-action-label")?.getBoundingClientRect();
-        return Math.max(card.bottom, caption?.bottom ?? card.bottom) - card.top;
-      }),
-    );
-    const handBounds = hand.getBoundingClientRect();
-    const blocked = [...document.querySelectorAll<HTMLButtonElement>(
-      "#uno, #draw, #challenge, #catch, #rematch, #start-game, #pause",
-    )].flatMap((button) => {
+async function assertControlsFit(page: Page) {
+  const blocked = await page.evaluate(() => {
+    const hand = document.querySelector(".hand")!.getBoundingClientRect();
+    return [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        "#uno, #draw, #challenge, #catch, #rematch, #start-game, #pause",
+      ),
+    ].flatMap((button) => {
       const rect = button.getBoundingClientRect();
       if (!rect.width || !rect.height) return [button.id];
-      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      const overlapsHand = Math.min(rect.right, handBounds.right) - Math.max(rect.left, handBounds.left) > 1 &&
-        Math.min(rect.bottom, handBounds.bottom) - Math.max(rect.top, handBounds.top) > 1;
+      const hit = document.elementFromPoint(
+        rect.x + rect.width / 2,
+        rect.y + rect.height / 2,
+      );
+      const overlapsHand =
+        Math.min(rect.right, hand.right) - Math.max(rect.left, hand.left) > 1 &&
+        Math.min(rect.bottom, hand.bottom) - Math.max(rect.top, hand.top) > 1;
       return !hit || !button.contains(hit) || overlapsHand ? [button.id] : [];
     });
-    return { viewport: `${innerWidth}x${innerHeight}`, cards: hand.children.length,
-      handHeight: hand.clientHeight, rowHeight, scrollRange: hand.scrollHeight - hand.clientHeight, blocked };
   });
-  expect(geometry.handHeight, JSON.stringify(geometry)).toBeGreaterThanOrEqual(geometry.rowHeight - 1);
-  expect(geometry.blocked, JSON.stringify(geometry)).toEqual([]);
-  console.info("Hand scroll geometry:", JSON.stringify(geometry));
+  expect(blocked).toEqual([]);
 }
 async function pair(
   browser: Browser,
@@ -332,8 +305,8 @@ for (const viewport of screens) {
         await expect(a.locator(".hand .card")).toHaveCount(7);
         await expect(b.locator(".hand .card")).toHaveCount(7);
       }
-      expect((await visitEveryCard(a)).size).toBe(7);
-      expect((await visitEveryCard(b)).size).toBe(7);
+      expect((await visibleHandIds(a)).size).toBe(7);
+      expect((await visibleHandIds(b)).size).toBe(7);
       await a.locator("#pause").click();
       await expect(a.locator("#rules")).toBeVisible();
       await a.locator("#close-rules").click();
@@ -382,7 +355,7 @@ for (const viewport of [
         content: node.scrollHeight,
       }));
       expect(hand.content).toBeLessThanOrEqual(hand.height + 1);
-      expect((await visitEveryCard(page)).size).toBe(count);
+      expect((await visibleHandIds(page)).size).toBe(count);
       await page.screenshot({
         path: `/tmp/uno-portrait-${viewport.width}x${viewport.height}-${count}.png`,
       });
@@ -395,15 +368,15 @@ for (const viewport of [
   { width: 402, height: 700 },
   { width: 440, height: 740 },
 ]) {
-  test(`portrait browser controls at ${viewport.width}x${viewport.height} keep every card fully reachable in the hand scroll area`, async ({
+  test(`portrait browser controls at ${viewport.width}x${viewport.height} leave all 30 cards visible without scrolling`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
     await denseGame(page, denseSnapshot(30));
     await expect(page.locator(".hand [data-card]")).toHaveCount(30);
     await expect(page.locator(".hand-navigation")).toBeHidden();
-    await assertScrollableHandSpace(page);
-    expect((await visitEveryCard(page)).size).toBe(30);
+    await assertControlsFit(page);
+    expect((await visibleHandIds(page)).size).toBe(30);
     await page.screenshot({
       path: `/tmp/uno-portrait-${viewport.width}x${viewport.height}-30.png`,
     });
@@ -453,20 +426,20 @@ test("portrait safe-area padding keeps 24 and 30 cards and their controls reacha
     });
     expect(bounds.top).toBe("62px");
     expect(bounds.bottom).toBe("34px");
-    await assertScrollableHandSpace(page);
+    await assertControlsFit(page);
     for (const control of bounds.controls) {
       expect(control.top, control.id).toBeGreaterThanOrEqual(safeArea.top);
       expect(control.bottom, control.id).toBeLessThanOrEqual(
         874 - safeArea.bottom,
       );
     }
-    expect((await visitEveryCard(page)).size).toBe(count);
+    expect((await visibleHandIds(page)).size).toBe(count);
     await assertBoardFits(page);
     await page.screenshot({ path: `/tmp/uno-safe-area-402x874-${count}.png` });
   }
 });
 
-test("phone portrait can play the last card directly after a small hand scroll", async ({
+test("phone portrait can play the last card without scrolling", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 375, height: 667 });
@@ -477,7 +450,7 @@ test("phone portrait can play the last card directly after a small hand scroll",
   await expect(page.locator(".hand [data-card]")).toHaveCount(24);
   await expect(page.locator(".hand-navigation")).toBeHidden();
   const card = page.locator(`.hand [data-card="${id}"]`);
-  await card.scrollIntoViewIfNeeded();
+  await assertBoardFits(page);
   await card.click();
   await expect
     .poll(() =>
@@ -516,6 +489,7 @@ test("Safari-style visual viewport changes resize the board while pinch zoom kee
     .locator(".play-controls")
     .evaluate((node) => node.getBoundingClientRect().bottom);
   expect(bottom).toBeLessThanOrEqual(650);
+  expect((await visibleHandIds(page)).size).toBe(24);
   await page.evaluate(() => {
     Object.defineProperty(visualViewport, "scale", {
       configurable: true,
@@ -874,7 +848,9 @@ for (const viewport of [
         ),
       ],
     });
-    await expect(page.locator(".activity summary")).toContainText("实际抽 11 张");
+    await expect(page.locator(".activity summary")).toContainText(
+      "实际抽 11 张",
+    );
     await expect(page.locator(".activity summary")).not.toContainText("14 张");
   });
 }
@@ -911,34 +887,35 @@ for (const viewport of [
       await expect(page.locator("#challenge-outcomes")).toHaveCount(0);
       await assertBoardFits(page);
       const layout = await page.locator(".play-controls").evaluate((node) => {
-        return [...node.querySelectorAll<HTMLElement>("#challenge, #draw")].every(
-          (button) => {
-            const bounds = button.getBoundingClientRect();
-            const labels = [
-              ...button.querySelectorAll<HTMLElement>(
-                ".penalty-label, .penalty-outcome",
-              ),
-            ];
-            return labels.every((label) => {
-              const text = document.createRange();
-              text.selectNodeContents(label);
-              return (
-                label.scrollWidth <= label.clientWidth + 1 &&
-                [...text.getClientRects()].every(
-                  (box) =>
-                    box.left >= bounds.left - 1 &&
-                    box.right <= bounds.right + 1 &&
-                    box.top >= bounds.top - 1 &&
-                    box.bottom <= bounds.bottom + 1,
-                )
-              );
-            });
-          },
-        );
+        return [
+          ...node.querySelectorAll<HTMLElement>("#challenge, #draw"),
+        ].every((button) => {
+          const bounds = button.getBoundingClientRect();
+          const labels = [
+            ...button.querySelectorAll<HTMLElement>(
+              ".penalty-label, .penalty-outcome",
+            ),
+          ];
+          return labels.every((label) => {
+            const text = document.createRange();
+            text.selectNodeContents(label);
+            return (
+              label.scrollWidth <= label.clientWidth + 1 &&
+              [...text.getClientRects()].every(
+                (box) =>
+                  box.left >= bounds.left - 1 &&
+                  box.right <= bounds.right + 1 &&
+                  box.top >= bounds.top - 1 &&
+                  box.bottom <= bounds.bottom + 1,
+              )
+            );
+          });
+        });
       });
-      expect(layout, "penalty labels and outcomes fit inside their buttons").toBe(
-        true,
-      );
+      expect(
+        layout,
+        "penalty labels and outcomes fit inside their buttons",
+      ).toBe(true);
     }
     await page.screenshot({ path: `/tmp/uno-challenge-${viewport.width}.png` });
     for (const next of [
@@ -990,14 +967,14 @@ test("number and action card faces remain visible on either turn after phone rot
     await expect(page.locator(".hand .card:enabled")).toHaveCount(
       turn === 0 ? 2 : 0,
     );
-    expect([...(await visitEveryCard(page))].sort()).toEqual(expectedIds);
+    expect([...(await visibleHandIds(page))].sort()).toEqual(expectedIds);
 
     await page.setViewportSize({ width: 720, height: 390 });
-    expect([...(await visitEveryCard(page))].sort()).toEqual(expectedIds);
+    expect([...(await visibleHandIds(page))].sort()).toEqual(expectedIds);
 
     await page.setViewportSize({ width: 390, height: 720 });
     await expect(page.locator(".hand .card")).toHaveCount(7);
-    expect([...(await visitEveryCard(page))].sort()).toEqual(expectedIds);
+    expect([...(await visibleHandIds(page))].sort()).toEqual(expectedIds);
     if (browserName === "chromium") {
       // Exercise a real visual-viewport scale change, rather than replacing its
       // properties. Layout must stay stable while the browser repaints the SVGs.
@@ -1007,7 +984,10 @@ test("number and action card faces remain visible on either turn after phone rot
           nodes.map((node) => ({
             id: node.getAttribute("data-card"),
             card: node.getBoundingClientRect().toJSON(),
-            art: node.querySelector(".card-art")!.getBoundingClientRect().toJSON(),
+            art: node
+              .querySelector(".card-art")!
+              .getBoundingClientRect()
+              .toJSON(),
           })),
         );
       const beforeLayout = await layout();
@@ -1036,31 +1016,34 @@ test("number and action card faces remain visible on either turn after phone rot
           path: `/tmp/uno-card-faces-turn-${turn}-after-zoom.png`,
           animations: "disabled",
         });
-        const changedPixels = await page.evaluate(async (images) => {
-          const [a, b] = await Promise.all(
-            images.map(async (encoded) => {
-              const image = new Image();
-              image.src = `data:image/png;base64,${encoded}`;
-              await image.decode();
-              const canvas = document.createElement("canvas");
-              canvas.width = image.naturalWidth;
-              canvas.height = image.naturalHeight;
-              const context = canvas.getContext("2d")!;
-              context.drawImage(image, 0, 0);
-              return context.getImageData(0, 0, canvas.width, canvas.height);
-            }),
-          );
-          if (a.width !== b.width || a.height !== b.height)
-            throw new Error("Hand screenshot dimensions changed after zoom");
-          let changed = 0;
-          for (let i = 0; i < a.data.length; i += 4)
-            for (let channel = 0; channel < 4; channel++)
-              if (Math.abs(a.data[i + channel] - b.data[i + channel]) > 16) {
-                changed++;
-                break;
-              }
-          return changed;
-        }, [before.toString("base64"), after.toString("base64")]);
+        const changedPixels = await page.evaluate(
+          async (images) => {
+            const [a, b] = await Promise.all(
+              images.map(async (encoded) => {
+                const image = new Image();
+                image.src = `data:image/png;base64,${encoded}`;
+                await image.decode();
+                const canvas = document.createElement("canvas");
+                canvas.width = image.naturalWidth;
+                canvas.height = image.naturalHeight;
+                const context = canvas.getContext("2d")!;
+                context.drawImage(image, 0, 0);
+                return context.getImageData(0, 0, canvas.width, canvas.height);
+              }),
+            );
+            if (a.width !== b.width || a.height !== b.height)
+              throw new Error("Hand screenshot dimensions changed after zoom");
+            let changed = 0;
+            for (let i = 0; i < a.data.length; i += 4)
+              for (let channel = 0; channel < 4; channel++)
+                if (Math.abs(a.data[i + channel] - b.data[i + channel]) > 16) {
+                  changed++;
+                  break;
+                }
+            return changed;
+          },
+          [before.toString("base64"), after.toString("base64")],
+        );
         // A zoom round-trip can slightly change edge antialiasing; a missing or
         // displaced card would alter far more than these few tolerated pixels.
         expect(changedPixels).toBeLessThanOrEqual(20);
@@ -1083,8 +1066,8 @@ for (const viewport of screens) {
     await page.screenshot({
       path: `/tmp/uno-dense-${viewport.width}x${viewport.height}.png`,
     });
-    expect((await visitEveryCard(page)).size).toBe(24);
-    await assertBoardFits(page);
+    expect((await visibleHandIds(page)).size).toBe(24);
+    await assertControlsFit(page);
   });
 }
 test("single-page hands hide navigation and recover all cards after a later page shrinks or gains space", async ({
@@ -1193,12 +1176,14 @@ test("single-page hands hide navigation and recover all cards after a later page
 
   await page.setViewportSize({ width: 844, height: 390 });
   await setHand(24);
-  expect((await visitEveryCard(page)).size).toBe(24);
-  await expect(page.locator("#hand-prev")).toBeEnabled();
+  await expectSinglePage();
+  // Exercise the pagination fallback with an oversized synthetic hand.
+  await setHand(80);
+  await moveToLaterPage();
   await setHand(2);
   await expectSinglePage();
 
-  await setHand(24);
+  await setHand(80);
   await moveToLaterPage();
   await page.setViewportSize({ width: 1366, height: 1024 });
   await expectSinglePage();
@@ -1208,9 +1193,9 @@ test("rotating a dense hand preserves all cards and keeps the round controls in 
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await denseGame(page);
-  expect((await visitEveryCard(page)).size).toBe(24);
+  expect((await visibleHandIds(page)).size).toBe(24);
   await page.setViewportSize({ width: 844, height: 390 });
-  expect((await visitEveryCard(page)).size).toBe(24);
+  expect((await visibleHandIds(page)).size).toBe(24);
   await page.evaluate(() => {
     const w = window as any;
     w.__setViewportState({
@@ -1239,7 +1224,7 @@ test("jump to a hidden playable card keeps its real identity when playing from a
   page,
 }) => {
   await page.setViewportSize({ width: 844, height: 390 });
-  const view = denseSnapshot();
+  const view = denseSnapshot(50);
   const playableId = view.hand.at(-1)!.id;
   view.playable = [playableId];
   await denseGame(page, view);
@@ -1262,12 +1247,12 @@ test("jump to a hidden playable card keeps its real identity when playing from a
     .toEqual([playableId]);
 });
 
-function sixPlayerSnapshot(count = 24): View {
+function multiplayerSnapshot(count = 24, seats = 6): View {
   const view = denseSnapshot(count);
   return {
     ...view,
     host: 0,
-    capacity: 6,
+    capacity: 8,
     canStart: false,
     direction: 1,
     event: null,
@@ -1276,7 +1261,7 @@ function sixPlayerSnapshot(count = 24): View {
     challenge: false,
     canCatch: false,
     catchTargets: [],
-    players: Array.from({ length: 6 }, (_, index) => ({
+    players: Array.from({ length: seats }, (_, index) => ({
       name: index === 0 ? "自己" : `对手${index}的长昵称`,
       connected: true,
       occupied: true,
@@ -1289,33 +1274,76 @@ function sixPlayerSnapshot(count = 24): View {
   };
 }
 
-for (const viewport of [
-  { width: 1366, height: 768 },
-  { width: 390, height: 844 },
-  { width: 320, height: 568 },
-]) {
-  test(`six-player table and 24 cards remain usable at ${viewport.width}x${viewport.height}`, async ({
+for (const viewport of screens) {
+  test(`multiplayer table and full hand share one screen at ${viewport.width}x${viewport.height}`, async ({
     page,
   }) => {
     await page.setViewportSize(viewport);
-    await denseGame(page, sixPlayerSnapshot());
-    await expect(page.locator(".opponent[data-player]")).toHaveCount(5);
-    for (let index = 1; index < 6; index++) {
-      await expect(
-        page.locator(`.opponent[data-player="${index}"]`),
-      ).toContainText(`对手${index}`);
+    for (const [seats, count] of [
+      [6, 24],
+      [8, 24],
+      [8, 30],
+    ]) {
+      const view = multiplayerSnapshot(count, seats);
+      await denseGame(page, view);
+      await expect(page.locator(".opponent[data-player]")).toHaveCount(
+        seats - 1,
+      );
+      for (let index = 1; index < seats; index++) {
+        await expect(
+          page.locator(`.opponent[data-player="${index}"]`),
+        ).toContainText(`对手${index}`);
+      }
+      expect([...(await visibleHandIds(page))]).toEqual(
+        view.hand.map((card) => card.id),
+      );
+      await assertControlsFit(page);
+      await assertOpponentsFit(page);
     }
-    expect((await visitEveryCard(page)).size).toBe(24);
-    await assertBoardFits(page);
-    await page.screenshot({ path: `/tmp/uno-six-dense-${viewport.width}.png` });
-    await assertOpponentsFit(page);
+    await page.screenshot({
+      path: `/tmp/uno-multiplayer-dense-${viewport.width}.png`,
+    });
+  });
+}
+
+for (const viewport of [
+  { width: 320, height: 514 },
+  { width: 320, height: 568 },
+  { width: 568, height: 320 },
+  { width: 680, height: 511 },
+]) {
+  test(`eight seats and 24 cards fit during a challenge at ${viewport.width}x${viewport.height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const view = {
+      ...multiplayerSnapshot(24, 8),
+      challenge: true,
+      penalty: 12,
+      lastPenalty: 4,
+      canCatch: true,
+      catchTargets: [1],
+    };
+    await denseGame(page, view);
+    for (const language of ["zh-CN", "en", "ja"]) {
+      if (language !== "zh-CN")
+        await page.locator("#language-select").selectOption(language);
+      await expect(page.locator("html")).toHaveAttribute("lang", language);
+      await expect(page.locator("#challenge")).toBeVisible();
+      await expect(page.locator("#catch")).toBeVisible();
+      await assertOpponentsFit(page);
+      await assertControlsFit(page);
+      expect([...(await visibleHandIds(page))]).toEqual(
+        view.hand.map((card) => card.id),
+      );
+    }
   });
 }
 
 test("seven chooses a specific surviving opponent and cancelling sends no action", async ({
   page,
 }) => {
-  const view = sixPlayerSnapshot(2);
+  const view = multiplayerSnapshot(2);
   view.hand = [
     { id: "choose-seven", kind: "number", color: "red", value: 7 },
     { id: "keep-blue", kind: "number", color: "blue", value: 3 },
@@ -1359,7 +1387,7 @@ test("seven chooses a specific surviving opponent and cancelling sends no action
 test("UNO catch chooses among eligible opponents and stale target selection closes", async ({
   page,
 }) => {
-  const view = sixPlayerSnapshot(2);
+  const view = multiplayerSnapshot(2);
   view.catchTargets = [1, 4];
   view.canCatch = true;
   await denseGame(page, view);

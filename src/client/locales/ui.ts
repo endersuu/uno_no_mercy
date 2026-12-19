@@ -89,6 +89,10 @@ const zh = {
   "ui.lobbyDescription":
     "2–8 人朋友局 · 当前 {{count}} / {{capacity}} 人。所有入座玩家准备后，由房主开始。",
   "ui.roomSeats": "房间座位",
+  "ui.seatCurrent": "当前",
+  "ui.seatNext": "下家",
+  "ui.seatLeft": "已离开",
+  "ui.seatOut": "已淘汰",
   "ui.emptySeat": "空座位",
   "ui.inviteSeat": "邀请朋友入座",
   "ui.ready": "准备",
@@ -365,6 +369,10 @@ const en = {
   "ui.lobbyDescription":
     "2–8 players · {{count}} / {{capacity}} here. Once all seated players are ready, the host starts.",
   "ui.roomSeats": "Room seats",
+  "ui.seatCurrent": "Now",
+  "ui.seatNext": "Next",
+  "ui.seatLeft": "Left",
+  "ui.seatOut": "Out",
   "ui.emptySeat": "Empty seat",
   "ui.inviteSeat": "Invite a friend",
   "ui.ready": "Ready",
@@ -656,6 +664,10 @@ const ja = {
   "ui.lobbyDescription":
     "2–8人対戦 · 現在 {{count}} / {{capacity}} 人。着席した全員の準備ができたらホストが開始します。",
   "ui.roomSeats": "ルームの座席",
+  "ui.seatCurrent": "手番",
+  "ui.seatNext": "次",
+  "ui.seatLeft": "退出済み",
+  "ui.seatOut": "脱落",
   "ui.emptySeat": "空席",
   "ui.inviteSeat": "友達を招待",
   "ui.ready": "準備完了",

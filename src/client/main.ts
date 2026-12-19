@@ -11,6 +11,7 @@ import { collectAnalytics } from "./analytics";
 import "./style.css";
 import "./feedback.css";
 import "./viewport.css";
+import "./ring-table.css";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 

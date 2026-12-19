@@ -1,0 +1,265 @@
+/* The route and piles share one cell. Only the route's available area scales
+   the cards, so changes to the hand cannot push a seat under a pile. */
+.game-screen .multiplayer .ring-table {
+  grid-template: "info" 24px "field" minmax(0, 1fr) "receipt" 64px / minmax(
+      0,
+      1fr
+    );
+  gap: 7px;
+  padding: 12px;
+  background: radial-gradient(ellipse at center, #28624e, #103b32 86%);
+}
+.game-screen .ring-table .ring-info {
+  grid-area: info;
+  display: flex;
+  flex-flow: row nowrap;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  gap: 5px;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.2;
+}
+.game-screen .ring-info .play-direction {
+  font-weight: 700;
+  color: #ecffc6;
+  font-size: inherit;
+  white-space: nowrap;
+}
+.ring-info .draw-pile-count {
+  position: static;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+  color: #e3f1e5;
+  font-size: inherit;
+  font-weight: 550;
+}
+.ring-info .ring-penalty {
+  color: #ffdb8c;
+}
+.game-screen .ring-info .color-indicator {
+  align-self: center;
+  padding: 4px 10px;
+  font-size: inherit;
+  border-radius: 12px;
+}
+.ring-field {
+  grid-area: field;
+  container-type: size;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+}
+.ring-field > * {
+  --seat-height: clamp(30px, 21cqh, 60px);
+  position: absolute;
+  inset: 0;
+}
+.game-screen .multiplayer .seat-loop {
+  grid-area: auto;
+  display: block;
+}
+.seat-track {
+  position: absolute;
+  inset: calc(var(--seat-height) / 2 + 1px) 0;
+  container-type: size;
+}
+.seat-route {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke: #dafea259;
+  stroke-width: 1.5;
+}
+.seat-arrow {
+  position: absolute;
+  width: clamp(7px, 2.35cqw, 13px);
+  aspect-ratio: 1;
+  border: solid #dcf999;
+  border-width: 3px 3px 0 0;
+  transform: translate(-50%, -50%) rotate(calc(var(--bearing) + 45deg));
+}
+.game-screen .ring-table .seat-track .ring-seat {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: min(26.5%, 164px);
+  height: var(--seat-height);
+  min-height: 0;
+  padding: 0 3px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  gap: 1px;
+  font-size: clamp(11px, 3.2cqw, 16px);
+  line-height: 1.2;
+  text-align: center;
+  border: 1px solid #b9dccc52;
+  border-radius: clamp(7px, 2.4cqw, 14px);
+  background: #214c40;
+  color: #fbfff9;
+  box-shadow: 0 2px 5px #09221a29;
+  outline: none;
+}
+.game-screen .ring-table .ring-seat b {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: inherit;
+}
+.seat-meta {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: clamp(9px, 2.65cqw, 13px);
+  font-variant-numeric: tabular-nums;
+}
+.seat-meta strong {
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.count-icon {
+  display: inline-block;
+  width: 0.64em;
+  height: 0.9em;
+  margin-right: 0.25em;
+  border: 1px solid currentColor;
+  border-radius: 2px;
+  transform: rotate(8deg);
+}
+.game-screen .ring-table .seat-track .is-next {
+  border-color: #dcf999;
+}
+.seat-track .is-next strong {
+  color: #dcf999;
+}
+.game-screen .ring-table .seat-track .is-current {
+  color: #173727;
+  font-weight: 680;
+  background: #d6f566;
+  border-color: #e7ff96;
+  box-shadow: 0 0 0 3px #dcf9992e;
+}
+.ring-table .seat-track .ring-seat.is-current::after {
+  display: none;
+}
+.game-screen .ring-table .seat-track .is-eliminated {
+  border-style: dashed;
+  background: #15392f;
+  color: #bed2c8;
+  opacity: 1;
+}
+.game-screen .ring-table .seat-track .is-offline {
+  border-color: #fac080;
+  background: #593f22;
+  color: #ffe3b3;
+  box-shadow: none;
+}
+.game-screen .ring-field .table-center {
+  --table-card-width: min(
+    16cqw,
+    100px,
+    calc((100cqh - 2 * var(--seat-height) - 16px) / 1.7)
+  );
+  position: absolute;
+  grid-area: auto;
+  margin: auto;
+  width: max-content;
+  height: max-content;
+  gap: min(4cqw, 26px);
+  flex-wrap: nowrap;
+}
+.ring-field .draw-pile {
+  border-radius: calc(var(--table-card-width) * 0.12);
+  border-width: 2px;
+}
+.game-screen .ring-field .draw-pile span {
+  font-size: calc(var(--table-card-width) * 0.42);
+}
+.game-screen .ring-field .draw-pile small {
+  font-size: calc(var(--table-card-width) * 0.09);
+}
+.ring-field .uno-action-label {
+  display: none;
+}
+.game-screen .ring-table .ring-countdown {
+  grid-area: receipt;
+  display: block;
+  margin: 0;
+  border: none;
+  border-top: 1px solid #ffffff26;
+  border-radius: 0;
+  padding: 6px 0 0;
+  color: #ffde9e;
+  background: transparent;
+  box-shadow: none;
+  text-align: center;
+}
+@media (max-width: 900px), (max-height: 650px) {
+  .game-screen .multiplayer .ring-table {
+    grid-template-rows: 20px minmax(0, 1fr) 19px;
+    gap: 3px;
+    padding: 5px 7px;
+  }
+  .game-screen .ring-table .ring-info {
+    font-size: 11px;
+  }
+  .game-screen .ring-info .color-indicator {
+    padding: 3px 7px;
+  }
+  .game-screen .ring-table .action-receipt,
+  .game-screen .ring-table .ring-countdown {
+    padding: 3px 0 0;
+    text-align: center;
+  }
+  .game-screen .ring-table .action-receipt b,
+  .game-screen .ring-table .ring-countdown b {
+    font-size: 11px;
+    line-height: 1.3;
+    -webkit-line-clamp: 1;
+  }
+  .game-screen .ring-table .action-receipt p {
+    display: none;
+  }
+}
+/* With a short browser viewport the activity drawer still has the full log. */
+@media (orientation: portrait) and (max-height: 555px) {
+  .game-screen .multiplayer .ring-table {
+    grid-template-rows: 20px minmax(0, 1fr) 0;
+  }
+  .game-screen .ring-table .action-receipt {
+    display: none;
+  }
+  .game-screen .ring-table:has(.ring-countdown) .ring-info {
+    display: none;
+  }
+  .game-screen .ring-table .ring-countdown {
+    grid-area: info;
+    border: none;
+    padding: 0;
+  }
+}
+@media (min-width: 560px) and (max-width: 650px) and (orientation: landscape) {
+  .game-screen .ring-table .ring-info {
+    font-size: 10px;
+    gap: 2px;
+  }
+  .game-screen .ring-info .color-indicator {
+    padding-inline: 4px;
+  }
+}
+@container (max-height: 118px) {
+  .game-screen .ring-table .seat-track .ring-seat {
+    font-size: 11px;
+  }
+  .seat-meta {
+    font-size: 9px;
+  }
+}

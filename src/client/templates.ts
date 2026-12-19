@@ -1,5 +1,7 @@
 import { MAX_PLAYERS, type View } from "../shared/types";
 import { DECK_SIZE } from "../shared/deck";
+import { ringTable } from "./ring-table";
+import { hasTableSeat } from "./table-order";
 import { cardMarkup, cardLabel } from "./cards";
 import { activityMarkup, describeActivity } from "./activity";
 import {
@@ -246,11 +248,7 @@ function opponentSeats(v: View) {
   const ended = v.phase === "finished";
   const others = v.players
     .map((p, seat) => ({ ...p, seat }))
-    .filter(
-      (p) =>
-        p.seat !== v.me &&
-        ((p.occupied ?? p.name !== "等待玩家") || p.eliminated),
-    );
+    .filter((p) => p.seat !== v.me && hasTableSeat(p));
   return `<div class="opponents" data-count="${others.length}" aria-label="${tx("ui.otherPlayers")}">${others
     .map((p) => {
       const current = !ended && !p.eliminated && v.turn === p.seat;
@@ -266,6 +264,15 @@ function opponentSeats(v: View) {
     })
     .join("")}</div>`;
 }
+
+function board(v: View, ring: boolean) {
+  const count = `<span class="draw-pile-count" aria-label="${tx("ui.drawPileRemaining", { count: v.drawPileCount })}" title="${tx("ui.drawPileRemaining", { count: v.drawPileCount })}">${tx("ui.drawPileRemainingShort", { count: v.drawPileCount })}</span>`;
+  const piles = `<div class="draw-stack"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div>${ring ? "" : count}</div><div class="discard">${v.top ? cardMarkup(v.top) : ""}</div>`;
+  const color = `<b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b>`;
+  if (ring) return ringTable(v, piles, count, color);
+  return `${opponentSeats(v)}<div class="table-center">${piles}<div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span>${color}<span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div>`;
+}
+
 function table(
   v: View,
   page: PageState,
@@ -281,9 +288,10 @@ function table(
     canAct = canUsePlayControls(v, page),
     showChallenge = myTurn && v.challenge && !ended;
   const players = occupiedPlayers(v),
-    playerCount = v.players.filter(
-      (p) => (p.occupied ?? p.name !== "等待玩家") || p.eliminated,
-    ).length;
+    playerCount = v.players.filter(hasTableSeat).length;
+  const ring = !ended && playerCount >= 3;
+  const waitingForPlayer =
+    ring && online && v.disconnected && v.pausedBy === null;
   const latestActivity = v.activity?.at(-1),
     latestDescription = latestActivity
       ? describeActivity(latestActivity, v)
@@ -320,8 +328,11 @@ function table(
   return `<main class="game ${playerCount > 2 ? "multiplayer" : ""} ${v.spectator ? "is-spectator" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turn.mode}">
   <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div>${roomMembers(v, page, true)}<button class="ghost" id="pause">${tx(ended || v.spectator || me?.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
   <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turn.icon}</span><div><b>${esc(turn.title)}</b><p>${esc(turn.hint)}</p></div></section>
-  <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-stack"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><span class="draw-pile-count" aria-label="${tx("ui.drawPileRemaining", { count: v.drawPileCount })}" title="${tx("ui.drawPileRemaining", { count: v.drawPileCount })}">${tx("ui.drawPileRemainingShort", { count: v.drawPileCount })}</span></div><div class="discard">${v.top ? cardMarkup(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
-  <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : !v.spectator && v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${!v.spectator && v.pausedBy === v.me && !me?.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
+  <section class="table${ring ? " ring-table" : ""}">
+    ${board(v, ring)}
+    ${waitingForPlayer ? `<section class="pause-banner ring-countdown"><b id="countdown"></b></section>` : `<div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div>`}
+    <div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
+  <div class="round-notice">${paused && !ended && !waitingForPlayer ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : !v.spectator && v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${!v.spectator && v.pausedBy === v.me && !me?.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
   ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${!v.spectator && v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, page, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}<div class="spectator-summary"><h3>${tx("ui.spectators")}</h3>${spectatorList(v)}</div></div></section>` : ""}</div>
   <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${v.spectator ? tx("ui.watchingHand", { name: playerName(me) }) : tx(me?.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me?.count ?? 0}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${watchControls(v, page)}${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${v.spectator ? tx("ui.watchingHand", { name: playerName(me) }) : tx("ui.yourHand")}"></div>
   ${v.spectator ? `<p class="spectator-read-only">${tx("ui.spectatorReadOnly")}</p>` : `<div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${unoNeeded}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(unoNeeded ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div>`}</section>

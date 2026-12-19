@@ -4,8 +4,7 @@ export interface HandLayout {
   paginated: boolean;
 }
 
-/** Size complete card faces inside the space left after the fixed game controls. */
-export function layoutHand(hand: HTMLElement, count: number): HandLayout {
+function availableSpace(hand: HTMLElement) {
   const style = getComputedStyle(hand);
   const px = (value: string) => Number.parseFloat(value) || 0;
   const rect = hand.getBoundingClientRect();
@@ -32,37 +31,32 @@ export function layoutHand(hand: HTMLElement, count: number): HandLayout {
   );
   const columnGap = px(style.columnGap),
     rowGap = px(style.rowGap);
-  const capacity = (cardWidth: number) =>
-    Math.max(1, Math.floor((width + columnGap) / (cardWidth + columnGap))) *
-    Math.max(1, Math.floor((height + rowGap) / (cardWidth * 1.5 + rowGap)));
-  const portraitPhone = matchMedia(
+  return (cardWidth: number) =>
+    Math.floor((width + columnGap) / (cardWidth + columnGap)) *
+    Math.floor((height + rowGap) / (cardWidth * 1.5 + rowGap));
+}
+
+/** Prefer labelled faces. If the hand is dense, reclaim the gaps before
+ * shrinking cards. Page only when even compact tap targets cannot fit. */
+export function layoutHand(hand: HTMLElement, count: number): HandLayout {
+  const phone = matchMedia(
     "(max-width: 650px) and (orientation: portrait)",
   ).matches;
-  // A phone's entire hand remains available at once. Use small, complete faces;
-  // only the hand scrolls if even 44px touch targets cannot fit the visible height.
-  const minWidth = portraitPhone ? 44 : 56;
-  const maxWidth = Math.max(
-    minWidth,
-    Math.min(
-      portraitPhone ? 70 : 92,
-      Math.floor(width),
-      Math.floor(height / 1.5),
-    ),
-  );
-  const minimumPages = portraitPhone
-    ? 1
-    : Math.max(1, Math.ceil(count / capacity(minWidth)));
-  let cardWidth = minWidth;
-  for (let candidate = maxWidth; candidate >= minWidth; candidate--) {
-    if (Math.ceil(count / capacity(candidate)) <= minimumPages) {
-      cardWidth = candidate;
-      break;
-    }
+  hand.classList.remove("compact-hand");
+  let capacity = availableSpace(hand);
+  if (capacity(phone ? 44 : 56) < count) {
+    hand.classList.add("compact-hand");
+    capacity = availableSpace(hand);
   }
+  const minWidth = 24;
+  const pages = Math.max(1, Math.ceil(count / Math.max(1, capacity(minWidth))));
+  let cardWidth = phone ? 70 : 92;
+  while (cardWidth > minWidth && capacity(cardWidth) * pages < count)
+    cardWidth--;
   hand.style.setProperty("--hand-card-width", `${cardWidth}px`);
   return {
-    pageSize: portraitPhone ? Math.max(1, count) : capacity(cardWidth),
+    pageSize: Math.max(1, capacity(cardWidth)),
     cardWidth,
-    paginated: !portraitPhone,
+    paginated: pages > 1,
   };
 }
