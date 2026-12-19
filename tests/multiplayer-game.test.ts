@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
   act,
+  deck,
   eliminatePlayer,
   newGame,
   nextActivePlayer,
@@ -42,7 +43,7 @@ function assertConserved(g: Game): void {
   assert.equal(new Set(cards.map((c) => c.id)).size, 168);
 }
 
-for (const count of [2, 3, 4, 5, 6]) {
+for (const count of [2, 3, 4, 5, 6, 7, 8]) {
   test(`${count} players receive seven cards with a valid starting seat`, () => {
     let initialDeck: Card[] = [];
     const g = newGame(
@@ -64,7 +65,7 @@ for (const count of [2, 3, 4, 5, 6]) {
   });
 }
 test("unsupported counts and starting seats are rejected", () => {
-  for (const count of [0, 1, 7, 2.5, NaN, Infinity])
+  for (const count of [0, 1, 9, 2.5, NaN, Infinity])
     assert.throws(() => newGame(0, undefined, count));
   for (const turn of [-1, 4, 0.5, NaN])
     assert.throws(() => newGame(turn, undefined, 4));
@@ -342,7 +343,42 @@ test("only accepted turn actions close every previous UNO window", () => {
   act(g, 3, { type: "catch", target: 1 });
 });
 
-for (const count of [2, 3, 4, 5, 6]) {
+test("eight-player draws recycle eliminated hands when the remaining players exhaust the pile", () => {
+  const g = newGame(0, undefined, 8);
+  const cards = deck();
+  const top = cards.find(
+    (c) => c.kind === "number" && c.color === "red" && c.value === 9,
+  )!;
+  const held = cards
+    .filter((c) => c.kind === "number" && c.color !== "red" && c.value !== 9)
+    .slice(0, 17);
+  const retired = cards.filter((c) => c !== top && !held.includes(c));
+  assert.equal(retired.length, 150);
+  g.hands = [
+    held.slice(0, 8),
+    held.slice(8),
+    ...Array.from({ length: 6 }, (_, i) => retired.slice(i * 25, (i + 1) * 25)),
+  ];
+  g.eliminated = [false, false, true, true, true, true, true, true];
+  g.deck = [];
+  g.discard = [top];
+  g.color = "red";
+  assert.ok(g.hands[0].every((card) => !playable(g, card)));
+  assert.ok(g.hands[1].every((card) => !playable(g, card)));
+  act(g, 0, { type: "draw" });
+  assert.ok(
+    g.hands[0].length > 8,
+    "the draw must make progress instead of passing forever",
+  );
+  assert.ok(g.deck.length > 0);
+  assert.ok(g.hands.slice(2).every((hand) => hand.length === 0));
+  assert.equal(g.discard.at(-1)!.id, top.id);
+  assertConserved(g);
+  for (const card of g.hands.flat())
+    assert.equal(JSON.stringify(g.event).includes(card.id), false);
+});
+
+for (const count of [2, 3, 4, 5, 6, 7, 8]) {
   test(`24 simulated ${count}-player rounds preserve all cards and finish with a surviving winner`, () => {
     for (let round = 0; round < 24; round++) {
       const g = newGame(round % count, undefined, count);
@@ -367,7 +403,7 @@ for (const count of [2, 3, 4, 5, 6]) {
         assertConserved(g);
         assert.ok(
           g.hands.every((h, p) =>
-            g.eliminated[p] ? h.length === 25 : h.length < 25,
+            g.eliminated[p] ? h.length === 0 || h.length === 25 : h.length < 25,
           ),
         );
         const event = JSON.stringify(g.event);

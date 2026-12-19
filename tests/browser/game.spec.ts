@@ -35,7 +35,8 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   const third = await browser.newPage({ locale: "zh-CN" });
   await third.goto(url);
   await third.getByRole("button", { name: "加入房间" }).click();
-  await expect(third.locator("#toast")).toContainText("不能加入");
+  await expect(third.locator(".game.is-spectator")).toBeVisible();
+  await expect(third.locator(".hand .card")).toHaveCount(7);
   await third.close();
   await a.locator("#pause").click();
   await expect(a.locator("#rules")).toBeVisible();
@@ -152,7 +153,8 @@ test("two humans: invite, privacy, rules pause, reconnect, complete round, remat
   await b.locator("#leave-room").click();
   await b.locator("#confirm-leave").click();
   await expect(a.locator(".result")).toContainText("离开了房间");
-  await a.locator("#back-home").click();
+  await a.locator("#leave-room").click();
+  await a.locator("#confirm-leave").click();
   await expect(a.locator(".landing")).toBeVisible();
   const absent = await browser.newPage({ locale: "zh-CN" });
   await absent.goto(url);

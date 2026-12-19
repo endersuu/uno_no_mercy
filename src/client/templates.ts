@@ -1,4 +1,4 @@
-import type { View } from "../shared/types";
+import { MAX_PLAYERS, type View } from "../shared/types";
 import { cardMarkup, cardLabel } from "./cards";
 import { activityMarkup, describeActivity } from "./activity";
 import {
@@ -74,7 +74,14 @@ export function turnInfo(v: View, page: PageState) {
       hint: t("ui.resolvingHint"),
       icon: "⋯",
     };
-  if (v.players[v.me].eliminated)
+  if (v.spectator)
+    return {
+      mode: "spectating",
+      title: t("ui.watchingPlayer", { name: playerName(v.players[v.me]) }),
+      hint: t("ui.spectatorReadOnly"),
+      icon: "◉",
+    };
+  if (v.players[v.me]?.eliminated)
     return {
       mode: "spectating",
       title: t("ui.spectatingTitle"),
@@ -139,18 +146,64 @@ function home(page: PageState) {
   return `<main class="landing"><section class="intro"><span class="eyebrow"><i></i> ${tx("ui.homeEyebrow")}</span><h1>${tx("ui.homeTitle")}<br><span>${tx("ui.homeTitleAccent")}</span></h1><p class="intro-copy">${tx("ui.homeLead")}<br>${tx("ui.homeLeadSecond")}</p><div class="hero-cards" aria-hidden="true">${cardMarkup({ id: "a", kind: "number", color: "green", value: 7 })}${cardMarkup({ id: "b", kind: "wild10", color: null })}${cardMarkup({ id: "c", kind: "draw4", color: "red" })}</div><div class="pills"><span>${tx("ui.playersBadge")}</span><span>${tx("ui.noLogin")}</span><span>${tx("ui.deckBadge")}</span></div></section><section class="entry-panel"><span class="eyebrow">${tx(room ? "ui.invitedEyebrow" : "ui.createEyebrow")}</span><h2>${tx(room ? "ui.joinTitle" : "ui.createTitle")}</h2><p class="muted" ${recovering ? 'id="reconnect-status" role="status"' : ""}>${tx(recovering ? "ui.recoveryDescription" : room ? "ui.joinDescription" : "ui.createDescription")}</p><form id="entry"><label for="name">${tx("ui.nickname")} <span>${tx("ui.optional")}</span></label><input id="name" name="name" maxlength="16" placeholder="${tx("ui.nicknamePlaceholder")}" value="${esc(page.nickname)}" autocomplete="nickname"><button class="primary wide" type="submit" ${!online || busy || recovering ? "disabled" : ""}>${tx(recovering ? "ui.restoringSeat" : busy ? "ui.entering" : room ? "ui.joinRoom" : "ui.createRoom")}</button></form><p class="small-note">${tx("ui.privacyNotice")}</p><div class="entry-divider"></div><div class="entry-detail"><span>01</span><div><b>${tx("ui.capacityTitle")}</b><p>${tx("ui.capacityDescription")}</p></div></div><div class="entry-detail"><span>02</span><div><b>${tx("ui.startTitle")}</b><p>${tx("ui.startDescription")}</p></div></div>${room ? `<button class="text-button" id="new-room">${tx("ui.createOwnRoom")}</button>` : `<p class="small-note">${tx("ui.homeFootnote")}</p>`}</section></main><section class="quick-rules">${["stack", "swap", "mercy"].map((kind) => `<div><span>${tx(`ui.${kind}Eyebrow`)}</span><h3>${tx(`ui.${kind}Title`)}</h3><p>${tx(`ui.${kind}Description`)}</p></div>`).join("")}</section>`;
 }
 
+function isHost(v: View) {
+  return v.isHost ?? (!v.spectator && v.me === (v.host ?? 0));
+}
+function roomHostName(v: View) {
+  return v.hostSpectatorId
+    ? (v.spectators?.find((s) => s.id === v.hostSpectatorId)?.name ??
+        t("ui.host"))
+    : playerName(v.players[v.host ?? 0]);
+}
+function spectatorList(v: View) {
+  const spectators = v.spectators ?? [];
+  return spectators.length
+    ? `<ul class="spectator-list">${spectators.map((s) => `<li><span>${esc(s.name)}${s.id === v.spectatorId ? ` <small>${tx("ui.you")}</small>` : ""}</span>${s.id === v.hostSpectatorId ? `<small>${tx("ui.host")}</small>` : ""}</li>`).join("")}</ul>`
+    : `<p class="muted">${tx("ui.noSpectators")}</p>`;
+}
+function roomMembers(v: View, page: PageState, compact = false) {
+  const disabled =
+    page.busy || !page.online || page.recovering || page.presenting;
+  const targets = [
+    ...occupiedPlayers(v)
+      .filter((p) => p.connected && (v.spectator || p.seat !== v.me))
+      .map((p) => ({ value: `player:${p.seat}`, name: playerName(p) })),
+    ...(v.spectators ?? [])
+      .filter((s) => s.connected && s.id !== v.spectatorId)
+      .map((s) => ({ value: `spectator:${s.id}`, name: s.name })),
+  ];
+  const management =
+    isHost(v) && targets.length
+      ? `<div class="room-management"><label for="host-target">${tx("ui.hostTarget")}</label><select id="host-target" ${disabled ? "disabled" : ""}>${targets.map((target) => `<option value="${esc(target.value)}">${esc(target.name)}</option>`).join("")}</select><button class="ghost compact" id="transfer-host" ${disabled ? "disabled" : ""}>${tx("ui.transferHost")}</button></div>`
+      : "";
+  const content = `<div class="room-members-heading"><h3>${tx("ui.spectators")}</h3><span class="spectator-count">${tx("ui.spectatorCount", { count: v.spectators?.length ?? 0 })}</span></div>${spectatorList(v)}${management}`;
+  return compact
+    ? `<details class="room-members"><summary>${tx("ui.roomMembers")} · ${v.spectators?.length ?? 0}</summary><div class="room-members-panel">${content}</div></details>`
+    : `<section class="room-members" aria-label="${tx("ui.spectators")}">${content}</section>`;
+}
+function watchControls(v: View, page: PageState) {
+  if (!v.spectator) return "";
+  return `<label class="spectator-controls"><span class="sr-only">${tx("ui.watchPlayer")}</span><select id="watch-player" aria-label="${tx("ui.watchPlayer")}" ${page.busy || !page.online || page.recovering ? "disabled" : ""}>${occupiedPlayers(
+    v,
+  )
+    .map(
+      (p) =>
+        `<option value="${p.seat}" ${p.seat === v.me ? "selected" : ""}>${tx("ui.watchingPlayer", { name: playerName(p) })}</option>`,
+    )
+    .join("")}</select></label>`;
+}
 function readyControls(v: View, page: PageState, finished = false) {
   const { busy, presenting } = page;
   const players = occupiedPlayers(v),
     me = v.players[v.me];
-  const ready = me.ready ?? me.rematch,
-    host = v.host ?? 0;
+  const ready = me?.ready ?? me?.rematch ?? false;
   const readyCount = players.filter((p) => p.ready ?? p.rematch).length;
   const canStart =
     v.canStart ??
     (players.length >= 2 &&
       players.every((p) => p.connected && (p.ready ?? p.rematch)));
   const unavailable = busy || !page.online || presenting || page.recovering;
+  const full = players.length >= (v.capacity ?? MAX_PLAYERS);
   const status =
     players.length < 2
       ? t("ui.needTwo")
@@ -158,14 +211,14 @@ function readyControls(v: View, page: PageState, finished = false) {
         ? t("ui.waitReconnect")
         : readyCount < players.length
           ? t("ui.waitReady")
-          : v.me === host
+          : isHost(v)
             ? t("ui.everyoneReady")
-            : t("ui.waitHost", { name: playerName(v.players[host]) });
-  return `<div class="lobby-actions"><div class="button-row"><button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${tx(ready ? "ui.readyCancel" : finished ? "ui.readyNext" : "ui.ready")}</button>${v.me === host ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${tx(finished ? "ui.startNext" : "ui.startGame")}</button>` : ""}</div><p class="lobby-status" role="status">${tx("ui.readyCount", { ready: readyCount, count: players.length, status })}</p></div>`;
+            : t("ui.waitHost", { name: roomHostName(v) });
+  return `<div class="lobby-actions"><div class="button-row">${!v.spectator ? `<button class="${ready ? "ghost" : "primary"}" id="${finished ? "rematch" : "ready"}" aria-pressed="${ready}" ${unavailable ? "disabled" : ""}>${tx(ready ? "ui.readyCancel" : finished ? "ui.readyNext" : "ui.ready")}</button>` : ""}${isHost(v) ? `<button class="primary" id="start-game" ${!canStart || unavailable ? "disabled" : ""}>${tx(finished ? "ui.startNext" : "ui.startGame")}</button>` : ""}<button class="ghost" id="switch-seat" ${unavailable || (v.spectator && full) ? "disabled" : ""}>${tx(v.spectator ? (full ? "ui.seatsFull" : "ui.takeSeat") : "ui.switchToSpectator")}</button></div><p class="lobby-status" role="status">${tx("ui.readyCount", { ready: readyCount, count: players.length, status })}</p>${v.spectator ? `<p class="small-note">${tx("ui.spectatorLobbyHint")}</p>` : ""}</div>`;
 }
 function waiting(v: View, page: PageState) {
   const players = occupiedPlayers(v),
-    capacity = v.capacity ?? 6;
+    capacity = v.capacity ?? MAX_PLAYERS;
   return `<main class="waiting"><span class="eyebrow">${tx("ui.roomCode", { room: v.room })}</span><h1>${tx("ui.lobbyTitle")}<br><span>${tx("ui.lobbyTitleAccent")}</span></h1><p class="muted">${tx("ui.lobbyDescription", { count: players.length, capacity })}</p>${v.disconnected ? '<p id="countdown" class="muted"></p>' : ""}<div class="waiting-seats" aria-label="${tx("ui.roomSeats")}">${Array.from(
     { length: capacity },
     (_, seat) => {
@@ -175,11 +228,11 @@ function waiting(v: View, page: PageState) {
         return `<div class="waiting-seat empty-seat"><span class="avatar empty">＋</span><b>${tx("ui.emptySeat")}</b><span class="muted">${tx("ui.inviteSeat")}</span></div>`;
       const ready = p.ready ?? p.rematch,
         name = playerName(p);
-      return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(name[0] ?? "?")}</span><b title="${esc(name)}">${esc(name)}${seat === v.me ? ` <small>${tx("ui.you")}</small>` : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? `${tx("ui.host")} · ` : ""}${tx(p.connected ? "ui.online" : "ui.offline")}</span><span class="ready-tag">${tx(ready ? "ui.readyDone" : "ui.notReady")}</span></div>`;
+      return `<div class="waiting-seat lobby-player ${ready ? "is-ready" : ""}" data-player="${seat}"><span class="avatar">${esc(name[0] ?? "?")}</span><b title="${esc(name)}">${esc(name)}${!v.spectator && seat === v.me ? ` <small>${tx("ui.you")}</small>` : ""}</b><span class="seat-role">${seat === (v.host ?? 0) ? `${tx("ui.host")} · ` : ""}${tx(p.connected ? "ui.online" : "ui.offline")}</span><span class="ready-tag">${tx(ready ? "ui.readyDone" : "ui.notReady")}</span></div>`;
     },
   ).join(
     "",
-  )}</div>${readyControls(v, page)}<div class="invite"><input aria-label="${tx("ui.inviteLink")}" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">${tx("ui.copyInvite")}</button></div><p class="small-note">${tx("ui.roomFootnote")}</p></main>`;
+  )}</div>${readyControls(v, page)}${roomMembers(v, page)}<div class="invite"><input aria-label="${tx("ui.inviteLink")}" readonly value="${esc(location.href)}"><button class="primary" id="copy-link">${tx("ui.copyInvite")}</button></div><p class="small-note">${tx("ui.roomFootnote")}</p></main>`;
 }
 function debugControls(v: View, page: PageState) {
   const { online, exporting, selectedRound: selected } = page;
@@ -221,7 +274,7 @@ function table(
   const { online, busy, presenting, roundOpening, unoNeeded } = page;
   const turn = turnInfo(v, page);
   const me = v.players[v.me],
-    myTurn = v.turn === v.me && !me.eliminated,
+    myTurn = !v.spectator && v.turn === v.me && !me?.eliminated,
     paused = v.pausedBy !== null || v.disconnected || !online,
     ended = v.phase === "finished",
     canAct = canUsePlayControls(v, page),
@@ -258,19 +311,19 @@ function table(
       ? t("ui.tablePaused")
       : presenting
         ? t("ui.showingAction")
-        : me.eliminated
+        : v.spectator || me?.eliminated
           ? t("ui.spectatingNotice")
           : myTurn
             ? t("ui.yourTurnNotice")
             : t("ui.waitPlayer", { name: playerName(v.players[v.turn]) });
-  return `<main class="game ${playerCount > 2 ? "multiplayer" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turn.mode}">
-  <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div><button class="ghost" id="pause">${tx(ended || me.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
+  return `<main class="game ${playerCount > 2 ? "multiplayer" : ""} ${v.spectator ? "is-spectator" : ""}" data-player-count="${playerCount}" data-opening="${roundOpening}" data-turn="${turn.mode}">
+  <div class="game-heading"><div><span class="eyebrow">${tx("ui.tableEyebrow")}</span><h2>${tx("ui.tableTitle")}</h2></div>${roomMembers(v, page, true)}<button class="ghost" id="pause">${tx(ended || v.spectator || me?.eliminated ? "ui.viewRules" : "ui.pauseRules")}</button></div>
   <section class="turn-banner" role="status" aria-live="polite"><span class="turn-icon">${turn.icon}</span><div><b>${esc(turn.title)}</b><p>${esc(turn.hint)}</p></div></section>
   <section class="table">${opponentSeats(v)}<div class="table-center"><div class="draw-pile" aria-hidden="true"><span>UNO</span><small>NO MERCY</small></div><div class="discard">${v.top ? cardMarkup(v.top) : ""}</div><div class="table-info"><span class="eyebrow">${tx("ui.currentColor")}</span><b class="color-indicator ${v.color}">${v.color ? esc(colorName(v.color)) : ""}</b><span class="play-direction" aria-label="${tx("ui.direction")}">${tx(v.direction === -1 ? "ui.counterclockwise" : "ui.clockwise")}</span><span>${v.penalty ? tx("ui.penaltyTotal", { penalty: v.penalty }) : tx("ui.matchHint")}</span></div></div><div class="action-receipt" data-tone="${feedback?.tone ?? "normal"}"><span>${tx("ui.justHappened")}</span><b>${esc(feedback?.title ?? t("ui.dealt"))}</b><p>${esc(feedback?.detail ?? t("ui.dealtHint"))}</p></div><div class="table-status ${myTurn && !paused && !ended ? "your-turn" : ""}" aria-live="polite">${esc(tableStatus)}</div></section>
-  <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${v.pausedBy === v.me && !me.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
-  ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, page, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}</div></section>` : ""}</div>
-  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${tx(me.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me.count}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${tx("ui.yourHand")}"></div>
-  <div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${unoNeeded}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(unoNeeded ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div></section>
+  <div class="round-notice">${paused && !ended ? `<section class="pause-banner"><div><b>${tx(!online ? "ui.networkReconnecting" : v.disconnected ? "ui.someoneDisconnected" : "ui.rulesTime")}</b><p>${v.disconnected ? `<span id="countdown"></span> · ${tx("ui.reconnectTab")}` : !v.spectator && v.pausedBy === v.me ? tx("ui.youPaused") : tx("ui.playerViewingRules", { name: playerName(v.players[v.pausedBy ?? -1]) })}</p></div>${!v.spectator && v.pausedBy === v.me && !me?.eliminated ? `<button class="primary" id="resume" ${!online || busy ? "disabled" : ""}>${tx("ui.resume")}</button>` : ""}</section>` : ""}
+  ${ended ? `<section class="result"><div><span class="eyebrow">${tx("ui.resultEyebrow")}</span><h2>${!v.spectator && v.winner === v.me ? tx("ui.youWon") : v.winner === null ? tx("ui.finishedShort") : tx("ui.playerWon", { name: winnerName })}</h2><p>${esc(translateMessage(v.reasonMessage, getLocale() === "zh-CN" ? v.reason : t("ui.reasonFallback")))}</p></div><div class="result-next">${v.closed ? `<button class="primary" id="back-home">${tx("ui.backHome")}</button>` : `${readyControls(v, page, true)}<ul class="round-ready-list" aria-label="${tx("ui.nextReadyStatus")}">${players.map((p) => `<li><span>${esc(playerName(p))}${p.seat === (v.host ?? 0) ? ` · ${tx("ui.host")}` : ""}</span><span>${tx(!p.connected ? "ui.offline" : (p.ready ?? p.rematch) ? "ui.readyDone" : "ui.notReady")}</span></li>`).join("")}</ul>`}<div class="spectator-summary"><h3>${tx("ui.spectators")}</h3>${spectatorList(v)}</div></div></section>` : ""}</div>
+  <section class="hand-section"><div class="hand-heading" data-player="${v.me}"><div><h3>${v.spectator ? tx("ui.watchingHand", { name: playerName(me) }) : tx(me?.eliminated ? "ui.spectating" : "ui.yourHand")} <span>${me?.count ?? 0}</span><strong class="hand-turn-tag"></strong></h3><p>${esc(handHint)}</p></div><div class="hand-actions">${watchControls(v, page)}${canAct && v.canCatch ? `<button class="danger" id="catch">${tx("ui.catchUno")}</button>` : ""}</div><nav class="hand-navigation" hidden aria-label="${tx("ui.handPagination")}"><button class="ghost compact" id="hand-prev" aria-label="${tx("ui.handPrevious")}">‹</button><span class="hand-page-label" role="status" aria-live="polite"></span><button class="ghost compact" id="hand-next" aria-label="${tx("ui.handNext")}">›</button><button class="ghost compact" id="hand-playable" hidden>${tx("ui.handJump")}</button></nav></div><div class="hand" role="group" aria-label="${v.spectator ? tx("ui.watchingHand", { name: playerName(me) }) : tx("ui.yourHand")}"></div>
+  ${v.spectator ? `<p class="spectator-read-only">${tx("ui.spectatorReadOnly")}</p>` : `<div class="play-controls"><div class="uno-control"><button class="uno-button" id="uno" type="button" data-needed="${unoNeeded}" data-press-count="${unoPressCount}" aria-label="${tx("ui.unoPressLabel")}" aria-describedby="uno-hint"><span class="uno-cap"><span class="uno-lettering">UNO!</span></span></button><span class="uno-hint" id="uno-hint">${tx(unoNeeded ? "ui.unoNeededHint" : "ui.unoShortHint")}</span></div><div class="button-row">${showChallenge ? `<button class="ghost penalty-action" id="challenge" ${!canAct ? "disabled" : ""}><strong class="penalty-label">${tx("ui.challenge")}</strong><span class="penalty-outcome">${tx("ui.challengeSuccess", { count: v.penalty })}</span><span class="penalty-outcome">${tx("ui.challengeFailure", { count: v.penalty + 2 })}</span></button>` : ""}${myTurn && v.roulette ? `<button class="primary" id="roulette" ${!canAct ? "disabled" : ""}>${tx("ui.chooseRoulette")}</button>` : `<button class="primary${v.penalty ? " penalty-action" : ""}" id="draw" ${!canAct || !myTurn || (!v.penalty && v.playable.length > 0) ? "disabled" : ""}>${v.penalty ? `<strong class="penalty-label">${tx("ui.acceptPenalty")}</strong><span class="penalty-outcome">${tx("ui.youDraw", { count: v.penalty })}</span>` : tx("ui.drawUntilPlayable")}</button>`}</div></div>`}</section>
   <details class="activity"><summary>${tx("ui.activity")} <span>${esc(activitySummary)}</span></summary>${activityMarkup(v)}${debugControls(v, page)}</details></main>`;
 }
 

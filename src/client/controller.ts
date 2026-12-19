@@ -195,6 +195,8 @@ export function createController({
         displayed.phase === "waiting");
     if (
       ((resync || !displayed || v.room !== displayed.room) && !freshOpening) ||
+      (!!displayed &&
+        (v.me !== displayed.me || v.spectator !== displayed.spectator)) ||
       v.phase === "waiting" ||
       v.pausedBy !== null ||
       v.disconnected ||
@@ -222,6 +224,11 @@ export function createController({
   }
   async function action(a: selectors.OrdinaryAction) {
     if (!displayed) return false;
+    if (
+      displayed.spectator &&
+      !["watch", "seat", "transferHost", "start"].includes(a.type)
+    )
+      return false;
     const revision = selectors.actionRevision(
       a.type,
       displayed,
@@ -371,6 +378,7 @@ export function createController({
     });
   }
   function pressUno() {
+    if ((latest ?? displayed)?.spectator) return;
     gameAudio.pressUno();
     ui.showUnoPress();
     const v = latest ?? displayed;

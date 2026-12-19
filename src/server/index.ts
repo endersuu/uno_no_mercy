@@ -275,6 +275,9 @@ io.on("connection", (socket) => {
           "rematch",
           "ready",
           "start",
+          "transferHost",
+          "seat",
+          "watch",
         ].includes(a.type)
       )
         throw new GameError("server.error.invalidAction", "无效操作。");
@@ -285,7 +288,18 @@ io.on("connection", (socket) => {
         s?.socket ? [{ id: s.socket, before: rooms.view(r, p) }] : [],
       );
       rooms.update(socket.id, d.revision as number, a as RoomAction);
-      if (!["pause", "resume", "rematch", "ready", "start"].includes(a.type))
+      if (
+        ![
+          "pause",
+          "resume",
+          "rematch",
+          "ready",
+          "start",
+          "transferHost",
+          "seat",
+          "watch",
+        ].includes(a.type)
+      )
         for (const { id, before } of participants)
           analytics.observeState(id, before);
       ack({ ok: true });

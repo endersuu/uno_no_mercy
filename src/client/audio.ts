@@ -379,7 +379,7 @@ export class GameAudio {
       this.play(event.challengeWon ? "success" : "failure");
     else if (event.action === "uno") {
       // The local button already shouted before the server acknowledged it.
-      if (event.actor !== next.me) this.play("uno");
+      if (next.spectator || event.actor !== next.me) this.play("uno");
     } else if (event.action === "catch") this.play("success");
   }
 

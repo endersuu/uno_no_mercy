@@ -11,13 +11,13 @@ const displayed = { revision: 10 };
 const latest = { revision: 11 };
 const unlocked = { busy: false, presenting: false, recovering: false };
 
-test("only pause and resume can interrupt a flight and use the latest revision", () => {
+test("pause, resume and perspective changes can interrupt a flight using the latest revision", () => {
   const flying = { ...unlocked, presenting: true };
   for (const kind of ["play", "draw", "catch", "ready", "start"] as const) {
     assert.equal(actionRevision(kind, displayed, latest, unlocked), 10);
     assert.equal(actionRevision(kind, displayed, latest, flying), null);
   }
-  for (const kind of ["pause", "resume"] as const) {
+  for (const kind of ["pause", "resume", "watch"] as const) {
     assert.equal(actionRevision(kind, displayed, latest, flying), 11);
     assert.equal(actionRevision(kind, displayed, null, flying), 10);
   }
@@ -70,6 +70,8 @@ test("an unavailable seat or connection prevents a manual UNO declaration", () =
     { ...single, phase: "finished" as const },
     { ...single, pausedBy: 0 },
     { ...single, disconnected: true },
+    { ...single, spectator: true },
+    { ...single, me: -1, players: [] },
     { ...single, players: [{ ...player, eliminated: true }] },
   ]) {
     assert.equal(canDeclareUno(view, connected), false);
