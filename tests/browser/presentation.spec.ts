@@ -35,6 +35,7 @@ function snapshot(hand: Card[]): View {
     phase: "playing",
     hand,
     top: card("previous-top", "number", 5),
+    drawPileCount: 80,
     color: "red",
     turn: 0,
     playable: hand.map((c) => c.id),

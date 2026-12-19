@@ -1,5 +1,6 @@
 import { GameError } from "./messages.js";
 import { randomInt, randomUUID } from "node:crypto";
+import { DECK_COMPOSITION } from "../shared/deck.js";
 import {
   COLORS,
   MAX_PLAYERS,
@@ -51,31 +52,15 @@ export function shuffle<T>(cards: T[]): T[] {
 }
 export function deck(): Card[] {
   const cards: Card[] = [];
-  const add = (
-    color: Color | null,
-    kind: Card["kind"],
-    n: number,
-    value?: number,
-  ) => {
-    for (let i = 0; i < n; i++)
+  for (const { color, kind, value, count } of DECK_COMPOSITION) {
+    for (let i = 0; i < count; i++)
       cards.push({
         id: randomUUID(),
         color,
         kind,
         ...(value === undefined ? {} : { value }),
       });
-  };
-  for (const color of COLORS) {
-    for (let v = 0; v < 10; v++) add(color, "number", 2, v);
-    for (const k of ["skip", "reverse", "draw2", "discardAll"] as const)
-      add(color, k, 3);
-    add(color, "draw4", 2);
-    add(color, "skipAll", 2);
   }
-  add(null, "wild4", 8);
-  add(null, "wild6", 4);
-  add(null, "wild10", 4);
-  add(null, "roulette", 8);
   return cards;
 }
 export function newGame(

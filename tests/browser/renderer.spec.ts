@@ -3,6 +3,86 @@ import { card, match } from "./room-fixture";
 
 test.use({ reducedMotion: "reduce" });
 
+test("draw pile count stays in sync for both players across empty and reshuffle states", async ({
+  page,
+  context,
+}) => {
+  const room = match();
+  room.game.turn = 0;
+  room.game.hands = [
+    [card("own-blue", 1, "blue")],
+    [card("other-blue", 2, "blue")],
+  ];
+  room.game.deck = [card("last-draw", 8)];
+  room.game.discard = [card("old-1", 2), card("old-2", 3), card("top", 5)];
+  const opponent = await context.newPage();
+  await room.mount(page);
+  await room.mount(opponent, 1);
+  const assertCount = async (count: number) => {
+    for (const player of [page, opponent]) {
+      await expect(player.locator(".draw-pile-count")).toHaveText(
+        `剩 ${count} 张`,
+      );
+      await expect(player.locator(".draw-pile-count")).toHaveAttribute(
+        "aria-label",
+        `抽牌堆剩余 ${count} 张`,
+      );
+    }
+  };
+  await assertCount(1);
+  await page.locator("#draw").click();
+  await assertCount(0);
+  await page.locator('[data-card="last-draw"]').click();
+  await opponent.locator("#draw").click();
+  await assertCount(2);
+  expect(room.game.discard.map((card) => card.id)).toEqual(["last-draw"]);
+  expect(room.game.deck).toHaveLength(2);
+});
+
+for (const [locale, width, height, label] of [
+  ["zh-CN", 320, 568, "剩 153 张"],
+  ["en", 390, 844, "153 left"],
+  ["ja", 667, 375, "残り153枚"],
+  ["zh-CN", 1366, 768, "剩 153 张"],
+] as const) {
+  test(`draw pile count fits ${locale} at ${width}x${height}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height });
+    const room = match();
+    room.game.deck = Array.from({ length: 153 }, (_, i) => card(`deck-${i}`));
+    await room.mount(page);
+    await page.locator("#language-select").selectOption(locale);
+    const count = page.locator(".draw-pile-count");
+    await expect(count).toHaveText(label);
+    const bounds = await count.evaluate((node) => {
+      const rect = node.getBoundingClientRect();
+      const table = document.querySelector(".table")!.getBoundingClientRect();
+      const discard = document
+        .querySelector(".discard")!
+        .getBoundingClientRect();
+      const info = document
+        .querySelector(".table-info")!
+        .getBoundingClientRect();
+      const overlaps = (other: DOMRect) =>
+        rect.left < other.right &&
+        rect.right > other.left &&
+        rect.top < other.bottom &&
+        rect.bottom > other.top;
+      return {
+        inside:
+          rect.left >= table.left &&
+          rect.right <= table.right &&
+          rect.top >= table.top &&
+          rect.bottom <= table.bottom,
+        overlaps: overlaps(discard) || overlaps(info),
+        overflow: document.documentElement.scrollWidth > innerWidth,
+      };
+    });
+    expect(bounds).toEqual({ inside: true, overlaps: false, overflow: false });
+  });
+}
+
 test("language redraws keep focus and activity open, then one UNO click fires once", async ({
   page,
 }) => {

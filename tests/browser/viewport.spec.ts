@@ -657,6 +657,7 @@ function denseSnapshot(count = 24): View {
     phase: "playing",
     hand,
     top: { id: "dense-top", kind: "draw4", color: "red" },
+    drawPileCount: 80,
     color: "red",
     turn: 0,
     playable: hand.map((card) => card.id),

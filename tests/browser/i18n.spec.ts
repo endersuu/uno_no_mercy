@@ -316,6 +316,7 @@ function multilingualView(handCount = 24): View {
     phase: "playing",
     hand,
     top: { id: "language-top", kind: "draw4", color: "red" },
+    drawPileCount: 70,
     color: "red",
     turn: 0,
     playable: hand

@@ -71,6 +71,7 @@ function view(activity: ActivityEntry[], extra: Partial<View> = {}): View {
     phase: "playing",
     hand: [],
     top: null,
+    drawPileCount: 80,
     color: "red",
     turn: 0,
     playable: [],

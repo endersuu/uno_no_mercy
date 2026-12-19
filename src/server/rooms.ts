@@ -360,6 +360,7 @@ export class Rooms {
       phase: !g ? "waiting" : g.winner !== null ? "finished" : "playing",
       hand: g?.hands[p] ?? [],
       top: g?.discard.at(-1) ?? null,
+      drawPileCount: g?.deck.length ?? 0,
       color: g?.color ?? null,
       turn: g?.turn ?? 0,
       playable:

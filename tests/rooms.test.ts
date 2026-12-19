@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Rooms } from "../src/server/rooms.js";
-import type { View } from "../src/shared/types.js";
+import type { Card, View } from "../src/shared/types.js";
 function setup() {
   let now = 0;
   const views = new Map<string, View>();
@@ -32,8 +32,62 @@ test("room starts after both prepare and host starts; late joining rejected; pri
     b = views.get("b")!;
   assert.equal(a.phase, "playing");
   assert.equal(a.hand.length, 7);
+  const deck = rooms.rooms.get(host.room)!.game!.deck;
+  assert.equal(a.drawPileCount, deck.length);
+  assert.equal(b.drawPileCount, deck.length);
   assert.ok(a.hand.every((c) => !JSON.stringify(b).includes(c.id)));
+  for (const view of [a, b])
+    assert.ok(deck.every((card) => !JSON.stringify(view).includes(card.id)));
   assert.ok(!JSON.stringify(a).includes("token"));
+});
+test("draw pile count reaches zero and updates for every player after recycling on the next draw", () => {
+  const { rooms, host, views } = setup();
+  const room = rooms.rooms.get(host.room)!;
+  const game = room.game!;
+  const card = (
+    id: string,
+    value: number,
+    color: Card["color"] = "red",
+  ): Card => ({
+    id,
+    kind: "number",
+    color,
+    value,
+  });
+  game.hands = [[card("alice-kept", 1, "blue")], [card("bob-kept", 2, "blue")]];
+  game.deck = [card("last-draw-card", 9)];
+  game.discard = [
+    card("old-2", 2),
+    card("old-3", 3),
+    card("old-4", 4),
+    card("top-5", 5),
+  ];
+  game.color = "red";
+  game.turn = 0;
+  assert.equal(rooms.view(room, 0).drawPileCount, 1);
+
+  rooms.update("a", views.get("a")!.revision, { type: "draw" });
+  for (const socket of ["a", "b"])
+    assert.equal(views.get(socket)!.drawPileCount, 0);
+  assert.equal(game.deck.length, 0);
+  assert.equal(game.discard.length, 4);
+
+  rooms.update("a", views.get("a")!.revision, {
+    type: "play",
+    cardId: "last-draw-card",
+  });
+  rooms.update("b", views.get("b")!.revision, { type: "draw" });
+  assert.equal(game.deck.length, 3);
+  assert.equal(game.discard.length, 1);
+  assert.equal(game.discard[0].id, "last-draw-card");
+  assert.equal(game.color, "red");
+  for (const socket of ["a", "b"]) {
+    const view = views.get(socket)!;
+    assert.equal(view.drawPileCount, game.deck.length);
+    assert.ok(
+      game.deck.every((card) => !JSON.stringify(view).includes(card.id)),
+    );
+  }
 });
 test("manual pause blocks play and only initiator can resume", () => {
   const { rooms, views } = setup();
@@ -159,6 +213,7 @@ test("waiting player reconnect stays in lobby and does not bypass readiness", ()
   r.join(a.room, "a2", "Alice", a.token);
   assert.equal(r.rooms.get(a.room)!.game, null);
   assert.equal(r.rooms.get(a.room)!.seats[0]!.ready, false);
+  assert.equal(r.view(r.rooms.get(a.room)!, 0).drawPileCount, 0);
 });
 test("both prepare again and host explicitly starts rematch; new deck; stale actions rejected", () => {
   const { rooms, host, views } = setup();

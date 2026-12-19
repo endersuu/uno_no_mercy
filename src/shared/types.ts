@@ -187,6 +187,7 @@ export interface View {
   phase: "waiting" | "playing" | "finished";
   hand: Card[];
   top: Card | null;
+  drawPileCount: number;
   color: Color | null;
   turn: number;
   playable: string[];

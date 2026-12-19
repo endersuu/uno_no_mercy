@@ -1,4 +1,5 @@
 import { COLORS, type Action, type Card, type View } from "../shared/types";
+import { DECK_SIZE } from "../shared/deck";
 import { cardMarkup } from "./cards";
 import { t, colorName } from "./i18n";
 import { getRules, getCardGuide } from "./rules";
@@ -196,6 +197,7 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
       .querySelectorAll<HTMLElement>("[data-i18n-aria]")
       .forEach((el) => el.setAttribute("aria-label", t(el.dataset.i18nAria!)));
     document.querySelector("#rules-content")!.innerHTML = `
+    <p class="deck-summary">${tx("ui.deckTotal", { total: DECK_SIZE })}</p>
     <div class="rules-tabs" role="tablist" aria-label="${tx("ui.rulesTabs")}">
       <button id="cards-tab" role="tab" aria-selected="true" aria-controls="cards-panel">${tx("ui.cardGuideTab")}</button>
       <button id="match-tab" role="tab" aria-selected="false" aria-controls="match-panel" tabindex="-1">${tx("ui.matchRulesTab")}</button>
@@ -205,7 +207,7 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
       <div class="card-guide-list">${getCardGuide()
         .map(
           (entry) =>
-            `<article class="card-guide-entry">${cardMarkup(entry.example)}<div><h3>${esc(entry.title)}</h3><p>${esc(entry.effect)}</p><p class="card-guide-note">${esc(entry.note)}</p></div></article>`,
+            `<article class="card-guide-entry">${cardMarkup(entry.example)}<div><h3>${esc(entry.title)}</h3><div class="card-guide-quantity"><span class="card-count">${tx("ui.cardCount", { count: entry.count, total: DECK_SIZE })}</span>${entry.countDetail ? `<span class="card-count-detail">${esc(entry.countDetail)}</span>` : ""}</div><p>${esc(entry.effect)}</p><p class="card-guide-note">${esc(entry.note)}</p></div></article>`,
         )
         .join("")}</div>
       <aside class="guide-reminders"><h3>${tx("ui.remindersTitle")}</h3><p>${tx("ui.remindersPlay")}</p><p>${tx("ui.remindersChallenge")}</p></aside>

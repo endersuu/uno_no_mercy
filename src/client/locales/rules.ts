@@ -5,7 +5,7 @@ const zhCN = {
     "支持 2–6 人，每人 7 张牌。先出完手牌，或成为最后一名未淘汰玩家即可获胜。手牌达到 25 张立即淘汰，留在房间观战，其他人继续。只打单局，不累计分数。大厅内所有人（包括房主）准备后，由房主开始；下一局同样需要全员准备及房主开始。",
   "rules.turn.title": "02 / 轮到你时",
   "rules.turn.body":
-    "出一张与当前颜色、数字或图案相同的牌；万能牌可随时出。无牌可出时，点击抽牌，自动抽到第一张可出的牌，再由你点击打出。初始翻牌只使用数字牌，7 和 0 的效果不触发。",
+    "出一张与当前颜色、数字或图案相同的牌；万能牌可随时出。无牌可出时，点击抽牌，自动抽到第一张可出的牌，再由你点击打出。初始翻牌只使用数字牌，7 和 0 的效果不触发。牌堆旁显示当前剩余张数；需要抽牌但牌堆已空时，保留桌面最上面一张牌，把其余弃牌重新洗成抽牌堆。",
   "rules.stack.title": "03 / 罚抽可以叠加",
   "rules.stack.body":
     "+2、彩色 +4、万能反转 +4、+6、+10 都可叠加。只能接不小于上一张罚抽值的牌，不要求同色。例：+2 → +4 → +6，累计抽 12 张。无法或不愿叠加则抽取累计数量，并跳过回合。",
@@ -99,7 +99,7 @@ const en = {
     "For 2–6 players, with 7 cards dealt to each. Win by playing your last card or being the last player who has not been eliminated. Reaching 25 cards eliminates you immediately; you can stay and spectate while the others continue. Each round stands alone, with no cumulative scoring. Everyone in the lobby, including the host, must be ready before the host starts the round. The next round also requires everyone to be ready and the host to start it.",
   "rules.turn.title": "02 / On your turn",
   "rules.turn.body":
-    "Play a card that matches the current color, number, or symbol; wild cards can be played on any color. If you have no playable card, draw: the game automatically draws until you get a playable card, which you then select to play. The starting card is always a number card; a starting 7 or 0 does not trigger its effect.",
+    "Play a card that matches the current color, number, or symbol; wild cards can be played on any color. If you have no playable card, draw: the game automatically draws until you get a playable card, which you then select to play. The starting card is always a number card; a starting 7 or 0 does not trigger its effect. The count beside the draw pile shows how many cards remain. When a card is needed and the draw pile is empty, the top discard stays on the table and the other discards are reshuffled into the draw pile.",
   "rules.stack.title": "03 / Stacking draw penalties",
   "rules.stack.body":
     "+2, colored +4, Wild Reverse +4, +6, and +10 can all be stacked. Each card must have a draw value at least as high as the previous card; colors do not need to match. For example, +2 → +4 → +6 adds up to 12 cards. If you cannot or choose not to stack, draw the accumulated total and lose your turn.",
@@ -194,7 +194,7 @@ const ja = {
     "2–6人で遊べます。最初の手札は1人7枚。手札を出し切るか、脱落せずに最後の1人になると勝ちです。手札が25枚に達すると即座に脱落しますが、ルームに残って観戦でき、ほかのプレイヤーは続行します。ラウンドごとの勝負で、得点は累積しません。ロビーでホストを含む全員が準備完了にしたら、ホストが開始します。次のラウンドも全員の準備完了とホストによる開始が必要です。",
   "rules.turn.title": "02 / 自分の手番では",
   "rules.turn.body":
-    "現在の色、数字、または記号が一致するカードを1枚出します。ワイルドカードはどの色にも出せます。出せるカードがない場合はカードを引きます。出せるカードが見つかるまで自動で引き、そのカードは自分で選んで出します。開始時に場へ出すカードは数字カードのみで、7や0の効果は発動しません。",
+    "現在の色、数字、または記号が一致するカードを1枚出します。ワイルドカードはどの色にも出せます。出せるカードがない場合はカードを引きます。出せるカードが見つかるまで自動で引き、そのカードは自分で選んで出します。開始時に場へ出すカードは数字カードのみで、7や0の効果は発動しません。山札の横に残り枚数が表示されます。カードを引くときに山札が空なら、捨て札の一番上を場に残し、それ以外の捨て札をシャッフルして山札に戻します。",
   "rules.stack.title": "03 / ドローの重ね出し",
   "rules.stack.body":
     "+2、色付きの+4、ワイルドリバース +4、+6、+10は重ね出しできます。直前のカードのドロー枚数以上のカードだけを重ねられ、色は一致しなくてもかまいません。例：+2 → +4 → +6なら合計12枚です。重ねられない場合、または重ねない場合は、累積した枚数を引いて手番を失います。",
