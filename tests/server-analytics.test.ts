@@ -231,6 +231,7 @@ test("only active play is counted, with one event per round and UTC day despite 
     { phase: "waiting" as const },
     { phase: "finished" as const },
     { disconnected: true },
+    { spectator: true },
     { closed: true },
     { pausedBy: 0 },
     { roundId: null },

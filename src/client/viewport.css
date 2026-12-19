@@ -1672,3 +1672,115 @@ html .game-screen .game .play-controls {
     align-self: center;
   }
 }
+
+/* Eight players use two opponent rows; spectators keep the same table layout. */
+.game-screen .multiplayer .opponents[data-count="7"],
+.game-screen .multiplayer .opponents[data-count="8"] {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.game-screen .game-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  z-index: 8;
+}
+.game-screen .game-heading .room-members {
+  position: relative;
+  margin: 0;
+}
+.game-screen .game-heading .room-members > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 1px solid #c2ceb7;
+  border-radius: 8px;
+  background: #f8fbef;
+  color: #34512f;
+  cursor: pointer;
+  font-size: 12px;
+  list-style: none;
+  white-space: nowrap;
+}
+.game-screen .game-heading .room-members > summary::-webkit-details-marker {
+  display: none;
+}
+.game-screen .game-heading .room-members[open] > summary {
+  background: #e2edce;
+}
+.game-screen .room-members-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: min(340px, calc(100vw - 32px));
+  max-height: min(60dvh, 440px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 16px;
+  border: 1px solid #b8c8ab;
+  border-radius: 12px;
+  background: #fffef8;
+  box-shadow: 0 12px 32px #173f3633;
+  color: #34512f;
+}
+.game-screen .game:has(.game-heading .room-members) .turn-banner {
+  padding-right: 230px;
+}
+.game-screen .hand-heading .spectator-controls select {
+  max-width: 145px;
+  font-size: 12px;
+}
+.game-screen .is-spectator .hand-heading .hand-actions:empty {
+  display: none;
+}
+.game-screen .spectator-read-only {
+  margin: 0;
+  padding: 7px 0 0;
+  border-top: 1px solid var(--line);
+  color: #526b4d;
+  font-size: 11px;
+  line-height: 1.4;
+}
+@media (max-width: 650px) {
+  .game-screen .game:has(.game-heading .room-members) .turn-banner {
+    padding-right: 165px;
+  }
+  .game-screen .game-heading .room-members > summary {
+    min-height: 38px;
+    padding: 6px 7px;
+    font-size: 10px;
+  }
+  .game-screen .room-members-panel {
+    right: -80px;
+    padding: 12px;
+  }
+  .game-screen .hand-heading .spectator-controls select {
+    width: 112px;
+    min-height: 34px;
+    padding: 5px 6px;
+    font-size: 11px;
+  }
+  .game-screen .multiplayer .opponents[data-count="7"] .avatar,
+  .game-screen .multiplayer .opponents[data-count="8"] .avatar {
+    display: none;
+  }
+  .game-screen .multiplayer .opponents[data-count="7"] .opponent,
+  .game-screen .multiplayer .opponents[data-count="8"] .opponent {
+    padding: 4px 5px;
+  }
+}
+@media (max-height: 500px) and (min-width: 560px) {
+  .game-screen .game-heading .room-members > summary {
+    min-height: 32px;
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+  .game-screen .game:has(.game-heading .room-members) .turn-banner {
+    padding-right: 200px;
+  }
+  .game-screen .multiplayer .opponents[data-count="7"] .avatar,
+  .game-screen .multiplayer .opponents[data-count="8"] .avatar {
+    display: none;
+  }
+}

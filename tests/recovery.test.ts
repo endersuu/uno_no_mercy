@@ -190,3 +190,62 @@ test("leave clears only the current seat and only on success", async () => {
   assert.equal(env.room, null);
   assert.equal(env.clears, 1);
 });
+
+test("spectator disconnect exits immediately without reserving or autojoining a seat", async () => {
+  const { session, storage, calls, timers, env } = setup(restored, restored);
+  session.connect();
+  await flush();
+  session.observe({ room: "a", spectator: true });
+  session.disconnect();
+  assert.equal(env.clears, 1);
+  assert.equal(storage.has("uno-token-a"), false);
+  assert.equal(session.recovering, false);
+  assert.equal(timers.size, 0);
+  session.connect();
+  await flush();
+  assert.equal(calls.length, 1);
+  await session.enter("Alice");
+  assert.deepEqual(calls[1].data, { type: "join", room: "a", name: "Alice" });
+});
+
+test("refreshing a spectator tab does not automatically occupy a lobby seat", async () => {
+  const { session, storage, calls, env } = setup();
+  storage.set("uno-role-a", "spectator");
+  session.connect();
+  await flush();
+  assert.equal(calls.length, 0);
+  assert.equal(storage.has("uno-token-a"), false);
+  assert.equal(env.clears, 1);
+});
+
+test("a spectator who takes a seat retains player reconnect behavior", async () => {
+  const { session, storage, calls } = setup(restored, restored);
+  session.connect();
+  await flush();
+  session.observe({ room: "a", spectator: true });
+  session.observe({ room: "a", spectator: false });
+  session.disconnect();
+  session.connect();
+  await flush();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].recovering, true);
+  assert.equal(storage.get("uno-token-a"), "renewed");
+});
+
+test("a delayed spectator join ACK cannot restore credentials after disconnect", async () => {
+  let ack!: (reply: Reply) => void;
+  const { session, storage, calls } = setup(
+    new Promise<Reply>((done) => (ack = done)),
+  );
+  storage.delete("uno-token-a");
+  session.connect();
+  const entering = session.enter("Alice");
+  session.observe({ room: "a", spectator: true });
+  session.disconnect();
+  ack(restored);
+  await entering;
+  session.connect();
+  await flush();
+  assert.equal(calls.length, 1);
+  assert.equal(storage.has("uno-token-a"), false);
+});

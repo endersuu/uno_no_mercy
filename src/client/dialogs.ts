@@ -48,7 +48,7 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
 
   function catchUno() {
     const { view: state } = read();
-    if (!state) return;
+    if (!state || state.spectator) return;
     chooseTargets(
       { type: "catch" },
       state.catchTargets ?? (state.canCatch ? [1 - state.me] : []),
@@ -56,7 +56,7 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
   }
   async function playCard(cardId: string) {
     const { view: state } = read();
-    if (!state) return;
+    if (!state || state.spectator) return;
     const c = state.hand.find((card) => card.id === cardId);
     if (!c) return;
     if (c.kind === "number" && c.value === 7 && state.hand.length > 1) {
@@ -82,7 +82,8 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
     if (
       online &&
       state?.phase === "playing" &&
-      !state.players[state.me].eliminated &&
+      !state.spectator &&
+      !state.players[state.me]?.eliminated &&
       state.pausedBy === null
     ) {
       if (!(await action({ type: "pause" }))) return;
@@ -91,7 +92,13 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
   }
   function chooseColor(c: Card | null) {
     const { view: state, busy, presenting } = read();
-    if (!state || busy || presenting || state.players[state.me].eliminated)
+    if (
+      !state ||
+      state.spectator ||
+      busy ||
+      presenting ||
+      state.players[state.me]?.eliminated
+    )
       return;
     pending = c;
     colorRevision = state.revision;
@@ -123,7 +130,8 @@ export function createDialogs(read: () => DialogState, intents: DialogIntents) {
       !state ||
       busy ||
       presenting ||
-      state.players[state.me].eliminated ||
+      state.spectator ||
+      state.players[state.me]?.eliminated ||
       !targets.length
     )
       return;

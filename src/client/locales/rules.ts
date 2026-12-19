@@ -2,10 +2,10 @@
 const zhCN = {
   "rules.win.title": "01 / 赢下这一局",
   "rules.win.body":
-    "支持 2–6 人，每人 7 张牌。先出完手牌，或成为最后一名未淘汰玩家即可获胜。手牌达到 25 张立即淘汰，留在房间观战，其他人继续。只打单局，不累计分数。大厅内所有人（包括房主）准备后，由房主开始；下一局同样需要全员准备及房主开始。",
+    "支持 2–8 人，每人 7 张牌。先出完手牌，或成为最后一名未淘汰玩家即可获胜。手牌达到 25 张立即淘汰，留在房间观战，其他人继续。只打单局，不累计分数。所有入座玩家（包括入座的房主）准备后，由房主开始；下一局同样需要入座玩家全部准备，观战者无需准备。",
   "rules.turn.title": "02 / 轮到你时",
   "rules.turn.body":
-    "出一张与当前颜色、数字或图案相同的牌；万能牌可随时出。无牌可出时，点击抽牌，自动抽到第一张可出的牌，再由你点击打出。初始翻牌只使用数字牌，7 和 0 的效果不触发。牌堆旁显示当前剩余张数；需要抽牌但牌堆已空时，保留桌面最上面一张牌，把其余弃牌重新洗成抽牌堆。",
+    "出一张与当前颜色、数字或图案相同的牌；万能牌可随时出。无牌可出时，点击抽牌，自动抽到第一张可出的牌，再由你点击打出。初始翻牌只使用数字牌，7 和 0 的效果不触发。牌堆旁显示当前剩余张数；需要抽牌但牌堆已空时，保留桌面最上面一张牌，把其余弃牌重新洗成抽牌堆。若仍无牌可抽，再将淘汰玩家的手牌洗回牌堆。",
   "rules.stack.title": "03 / 罚抽可以叠加",
   "rules.stack.body":
     "+2、彩色 +4、万能反转 +4、+6、+10 都可叠加。只能接不小于上一张罚抽值的牌，不要求同色。例：+2 → +4 → +6，累计抽 12 张。无法或不愿叠加则抽取累计数量，并跳过回合。",
@@ -23,10 +23,10 @@ const zhCN = {
     "出牌后只剩一张牌时，必须手动点击 UNO。交换或传递手牌后剩一张，也需要手动点击；无需等到自己的回合。任意未淘汰对手若在下一次有效回合操作前抓到漏喊，你罚抽 2 张。多个人漏喊时，可以选择要抓的玩家。",
   "rules.connection.title": "08 / 暂停、重连与离开",
   "rules.connection.body":
-    "随时可查看本说明；仍在局中的玩家打开规则会暂停全桌，仅发起人可继续。未淘汰玩家断线时自动暂停，原浏览器原标签页在 5 分钟内可重连，手动暂停不会延长期限。主动离开或重连超时视为该玩家退出，其他人继续；只剩一人时获胜。淘汰玩家看规则或断线不会暂停全桌。房主离开后转交房主身份，空房自动销毁。",
+    "随时可查看本说明；仍在局中的玩家打开规则会暂停全桌，仅发起人可继续。未淘汰玩家断线时自动暂停，原浏览器原标签页在 5 分钟内可重连，手动暂停不会延长期限。主动离开或重连超时视为该玩家退出，其他人继续；只剩一人时获胜。淘汰玩家看规则或断线不会暂停全桌。房主可主动将身份转交给其他在线成员，离开后会自动转交。观战者断线后直接离开，不会暂停游戏；空房自动销毁。",
   "rules.privacy.title": "09 / 房间与隐私",
   "rules.privacy.body":
-    "分享房间链接即可邀请朋友，不需要登录。最多 6 人；对局开始后不接受新玩家，只允许原席位重连。平时只能看到自己的手牌和其他人的手牌数量。重连凭证只存在当前标签页中，请勿清理网站数据。房间保存在服务器内存中，服务器重启会清空房间。",
+    "分享房间链接即可邀请朋友，不需要登录。最多 8 位玩家入座；开局后或席位已满时，新加入者进入观战席。观战者可以选择任意玩家的视角，查看其手牌和场上的牌，并随时切换，但不能操作游戏。玩家只能看到自己的手牌和其他人的手牌数量。准备界面会显示观战者；本局结束后，大家可自行在游戏席和观战席之间移动，有空位即可入座。重连凭证只存在当前标签页中，请勿清理网站数据。房间保存在服务器内存中，服务器重启会清空房间。",
   "rules.card.number.title": "普通数字牌 · 1–6、8、9",
   "rules.card.number.effect":
     "没有额外效果。打出后轮到当前方向的下一位未淘汰玩家。",
@@ -96,10 +96,10 @@ const zhCN = {
 const en = {
   "rules.win.title": "01 / Winning the round",
   "rules.win.body":
-    "For 2–6 players, with 7 cards dealt to each. Win by playing your last card or being the last player who has not been eliminated. Reaching 25 cards eliminates you immediately; you can stay and spectate while the others continue. Each round stands alone, with no cumulative scoring. Everyone in the lobby, including the host, must be ready before the host starts the round. The next round also requires everyone to be ready and the host to start it.",
+    "For 2–8 players, with 7 cards dealt to each. Win by playing your last card or being the last player who has not been eliminated. Reaching 25 cards eliminates you immediately; you can stay and spectate while the others continue. Each round stands alone, with no cumulative scoring. All seated players, including a seated host, must be ready before the host starts the round. The next round also requires all seated players to be ready; spectators do not need to ready up.",
   "rules.turn.title": "02 / On your turn",
   "rules.turn.body":
-    "Play a card that matches the current color, number, or symbol; wild cards can be played on any color. If you have no playable card, draw: the game automatically draws until you get a playable card, which you then select to play. The starting card is always a number card; a starting 7 or 0 does not trigger its effect. The count beside the draw pile shows how many cards remain. When a card is needed and the draw pile is empty, the top discard stays on the table and the other discards are reshuffled into the draw pile.",
+    "Play a card that matches the current color, number, or symbol; wild cards can be played on any color. If you have no playable card, draw: the game automatically draws until you get a playable card, which you then select to play. The starting card is always a number card; a starting 7 or 0 does not trigger its effect. The count beside the draw pile shows how many cards remain. When a card is needed and the draw pile is empty, the top discard stays on the table and the other discards are reshuffled into the draw pile. If there are still no cards to draw, shuffle eliminated players’ hands back into the draw pile.",
   "rules.stack.title": "03 / Stacking draw penalties",
   "rules.stack.body":
     "+2, colored +4, Wild Reverse +4, +6, and +10 can all be stacked. Each card must have a draw value at least as high as the previous card; colors do not need to match. For example, +2 → +4 → +6 adds up to 12 cards. If you cannot or choose not to stack, draw the accumulated total and lose your turn.",
@@ -117,10 +117,10 @@ const en = {
     "After playing a card, if you have one card left, you must press UNO yourself. Do the same if swapping or passing hands leaves you with one card; you do not need to wait for your turn. If any opponent who has not been eliminated catches your missed call before the next valid turn action, you draw 2 cards. If several players missed their call, choose whom to catch.",
   "rules.connection.title": "08 / Pausing, reconnecting, and leaving",
   "rules.connection.body":
-    "You can read these rules at any time. Opening them while you are still in the round pauses the whole table; only the player who paused can resume. A player who has not been eliminated disconnecting also pauses play. Reconnect in the same browser tab within 5 minutes; a manual pause does not extend that deadline. Leaving or missing the reconnect deadline removes that player from the round while the others continue; the last remaining player wins. An eliminated player opening the rules or disconnecting does not pause the table. If the host leaves, another player becomes host. Empty rooms are deleted automatically.",
+    "You can read these rules at any time. Opening them while you are still in the round pauses the whole table; only the player who paused can resume. A player who has not been eliminated disconnecting also pauses play. Reconnect in the same browser tab within 5 minutes; a manual pause does not extend that deadline. Leaving or missing the reconnect deadline removes that player from the round while the others continue; the last remaining player wins. An eliminated player opening the rules or disconnecting does not pause the table. The host can transfer their role to another online member; it transfers automatically when the host leaves. Spectators leave immediately on disconnect without pausing play. Empty rooms are deleted automatically.",
   "rules.privacy.title": "09 / Rooms and privacy",
   "rules.privacy.body":
-    "Invite friends by sharing the room link; no sign-in is needed. Rooms hold up to 6 players. Once a round starts, no new players can join; only existing players can reconnect to their seats. Normally, you can see only your own cards and the number of cards everyone else holds. Your reconnect credential stays in the current browser tab, so do not clear the site's data. Rooms are stored in server memory and are cleared when the server restarts.",
+    "Invite friends by sharing the room link; no sign-in is needed. Rooms seat up to 8 players. New arrivals spectate when a round has started or all seats are taken. Spectators can choose any player’s perspective, see that player’s hand and the table, and switch at any time, but cannot play. Players can see only their own hand and everyone else’s card count. Spectators are listed in the lobby. Between rounds, members can move themselves to the spectator area or take an open player seat. The host can transfer their role to another online member. Spectators leave immediately on disconnect without interrupting the game. Your reconnect credential stays in the current browser tab, so do not clear the site's data. Rooms are stored in server memory and are cleared when the server restarts.",
   "rules.card.number.title": "Number cards · 1–6, 8, 9",
   "rules.card.number.effect":
     "No extra effect. Play passes to the next player who has not been eliminated, in the current direction.",
@@ -191,10 +191,10 @@ const en = {
 const ja = {
   "rules.win.title": "01 / ラウンドの勝ち方",
   "rules.win.body":
-    "2–6人で遊べます。最初の手札は1人7枚。手札を出し切るか、脱落せずに最後の1人になると勝ちです。手札が25枚に達すると即座に脱落しますが、ルームに残って観戦でき、ほかのプレイヤーは続行します。ラウンドごとの勝負で、得点は累積しません。ロビーでホストを含む全員が準備完了にしたら、ホストが開始します。次のラウンドも全員の準備完了とホストによる開始が必要です。",
+    "2–8人で遊べます。最初の手札は1人7枚。手札を出し切るか、脱落せずに最後の1人になると勝ちです。手札が25枚に達すると即座に脱落しますが、ルームに残って観戦でき、ほかのプレイヤーは続行します。ラウンドごとの勝負で、得点は累積しません。着席したプレイヤー全員が準備完了にしたら、ホストが開始します。ホストも着席している場合は準備完了が必要です。次のラウンドも着席した全員の準備完了が必要ですが、観戦者は不要です。",
   "rules.turn.title": "02 / 自分の手番では",
   "rules.turn.body":
-    "現在の色、数字、または記号が一致するカードを1枚出します。ワイルドカードはどの色にも出せます。出せるカードがない場合はカードを引きます。出せるカードが見つかるまで自動で引き、そのカードは自分で選んで出します。開始時に場へ出すカードは数字カードのみで、7や0の効果は発動しません。山札の横に残り枚数が表示されます。カードを引くときに山札が空なら、捨て札の一番上を場に残し、それ以外の捨て札をシャッフルして山札に戻します。",
+    "現在の色、数字、または記号が一致するカードを1枚出します。ワイルドカードはどの色にも出せます。出せるカードがない場合はカードを引きます。出せるカードが見つかるまで自動で引き、そのカードは自分で選んで出します。開始時に場へ出すカードは数字カードのみで、7や0の効果は発動しません。山札の横に残り枚数が表示されます。カードを引くときに山札が空なら、捨て札の一番上を場に残し、それ以外の捨て札をシャッフルして山札に戻します。それでも引けるカードがない場合は、脱落したプレイヤーの手札をシャッフルして山札に戻します。",
   "rules.stack.title": "03 / ドローの重ね出し",
   "rules.stack.body":
     "+2、色付きの+4、ワイルドリバース +4、+6、+10は重ね出しできます。直前のカードのドロー枚数以上のカードだけを重ねられ、色は一致しなくてもかまいません。例：+2 → +4 → +6なら合計12枚です。重ねられない場合、または重ねない場合は、累積した枚数を引いて手番を失います。",
@@ -212,10 +212,10 @@ const ja = {
     "カードを出して手札が残り1枚になったら、自分でUNOボタンを押してください。手札の交換や受け渡しで1枚になった場合も同様です。自分の手番を待つ必要はありません。次の有効な手番の操作が行われる前に、脱落していない相手から宣言忘れを指摘されると、2枚引きます。複数のプレイヤーが宣言を忘れた場合は、指摘する相手を選べます。",
   "rules.connection.title": "08 / 一時停止・再接続・退出",
   "rules.connection.body":
-    "この説明はいつでも読めます。まだラウンドに参加中のプレイヤーがルールを開くと全員の対戦が一時停止し、停止した本人だけが再開できます。脱落していないプレイヤーの接続が切れた場合も自動で一時停止します。同じブラウザーの同じタブから5分以内なら再接続できます。手動で一時停止しても期限は延びません。自分で退出した場合や再接続の期限を過ぎた場合は、そのプレイヤーがラウンドから抜け、ほかのプレイヤーは続行します。残り1人になれば勝ちです。脱落したプレイヤーがルールを開いたり接続が切れたりしても、全員の対戦は停止しません。ホストが退出すると別のプレイヤーにホストが引き継がれ、空のルームは自動で削除されます。",
+    "この説明はいつでも読めます。まだラウンドに参加中のプレイヤーがルールを開くと全員の対戦が一時停止し、停止した本人だけが再開できます。脱落していないプレイヤーの接続が切れた場合も自動で一時停止します。同じブラウザーの同じタブから5分以内なら再接続できます。手動で一時停止しても期限は延びません。自分で退出した場合や再接続の期限を過ぎた場合は、そのプレイヤーがラウンドから抜け、ほかのプレイヤーは続行します。残り1人になれば勝ちです。脱落したプレイヤーがルールを開いたり接続が切れたりしても、全員の対戦は停止しません。ホストはほかのオンラインメンバーに役割を譲れます。ホストが退出すると役割は自動で引き継がれます。観戦者は切断時に即座に退出し、対戦は停止しません。空のルームは自動で削除されます。",
   "rules.privacy.title": "09 / ルームとプライバシー",
   "rules.privacy.body":
-    "ルームのリンクを共有するだけで友達を招待でき、ログインは不要です。最大6人まで参加できます。ラウンド開始後は新しいプレイヤーは参加できず、元の席への再接続だけが可能です。通常見えるのは自分の手札と、ほかのプレイヤーの手札の枚数だけです。再接続用の認証情報は現在のタブにのみ保存されるため、サイトのデータを消去しないでください。ルームはサーバーのメモリー上に保存され、サーバーを再起動すると消去されます。",
+    "ルームのリンクを共有するだけで友達を招待でき、ログインは不要です。最大8人まで着席できます。ラウンド開始後や満席時に参加した人は観戦席に入ります。観戦者は任意のプレイヤーの視点を選び、その手札と場のカードを見られ、いつでも視点を切り替えられますが、ゲームの操作はできません。プレイヤーが見られるのは自分の手札と、ほかの人の手札の枚数だけです。ロビーには観戦者も表示されます。ラウンド間には自分で観戦席へ移動したり、空いているプレイヤー席に座ったりできます。ホストはほかのオンラインメンバーに役割を譲れます。観戦者は切断時に即座に退出し、ゲームを中断しません。再接続用の認証情報は現在のタブにのみ保存されるため、サイトのデータを消去しないでください。ルームはサーバーのメモリー上に保存され、サーバーを再起動すると消去されます。",
   "rules.card.number.title": "数字カード · 1–6、8、9",
   "rules.card.number.effect":
     "追加の効果はありません。現在の方向で、次の脱落していないプレイヤーに手番が移ります。",

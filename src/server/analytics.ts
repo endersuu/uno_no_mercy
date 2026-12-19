@@ -146,6 +146,7 @@ export class Analytics {
     if (
       !c ||
       view.phase !== "playing" ||
+      view.spectator ||
       !view.roundId ||
       view.disconnected ||
       view.closed ||

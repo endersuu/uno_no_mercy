@@ -17,6 +17,7 @@ import type {
   LocalizedMessage,
 } from "../shared/types.js";
 interface Seat {
+  id: string;
   token: string;
   socket: string | null;
   name: string;
@@ -25,9 +26,15 @@ interface Seat {
   rematch: boolean;
   ready: boolean;
 }
+interface Spectator extends Seat {
+  watching: number | null;
+}
 interface Room {
   id: string;
   seats: (Seat | null)[];
+  spectators: Spectator[];
+  hostId: string | null;
+  hostSpectatorId: string | null;
   game: Game | null;
   pausedBy: number | null;
   revision: number;
@@ -59,6 +66,9 @@ export class Rooms {
     const r: Room = {
       id,
       seats: [],
+      spectators: [],
+      hostId: null,
+      hostSpectatorId: null,
       game: null,
       pausedBy: null,
       revision: 0,
@@ -103,16 +113,23 @@ export class Rooms {
       );
       return { room: id, token: s.token };
     }
-    if (r.closed || r.game)
-      throw new GameError(
-        "server.error.roomStarted",
-        "房间已经开始或结束，不能加入。",
-      );
+    const oldSpectator = r.spectators.find((s) => !!token && s.token === token);
+    if (oldSpectator) {
+      if (oldSpectator.socket && oldSpectator.socket !== socket)
+        throw new GameError(
+          "server.error.seatInUse",
+          "这个席位已在另一个页面连接。",
+        );
+      oldSpectator.socket = socket;
+      this.ensureHost(r);
+      this.publish(r, undefined, false);
+      return { room: id, token: oldSpectator.token };
+    }
     let p = r.seats.findIndex((s) => !s);
     if (p < 0) p = r.seats.length;
-    if (p >= MAX_PLAYERS)
-      throw new GameError("server.error.roomFull", "房间已有 6 位玩家。");
+    const spectator = !!r.game || r.closed || p >= MAX_PLAYERS;
     const s: Seat = {
+      id: randomBytes(12).toString("base64url"),
       token: randomBytes(24).toString("base64url"),
       socket,
       name: name.trim().slice(0, 16) || `玩家 ${p + 1}`,
@@ -128,25 +145,31 @@ export class Rooms {
       rematch: false,
       ready: false,
     };
-    r.seats[p] = s;
-    this.resetReady(r);
+    if (spectator)
+      r.spectators.push({ ...s, watching: this.defaultPerspective(r) });
+    else {
+      r.seats[p] = s;
+      this.resetReady(r);
+    }
     this.ensureHost(r);
-    this.publish(r);
+    this.publish(r, undefined, !spectator);
     return { room: id, token: s.token };
   }
-  find(socket: string): { r: Room; p: number } {
+  find(socket: string): { r: Room; p: number; spectator?: Spectator } {
     for (const r of this.rooms.values()) {
       const p = r.seats.findIndex((s) => s?.socket === socket);
       if (p >= 0) return { r, p };
+      const spectator = r.spectators.find((s) => s.socket === socket);
+      if (spectator) return { r, p: -1, spectator };
     }
     throw new GameError("server.error.notSeated", "请先加入房间。");
   }
   update(socket: string, revision: number, action: RoomAction) {
-    const { r, p } = this.find(socket);
+    const { r, p, spectator } = this.find(socket);
     const before = this.debugState(r);
     const audit: Audit = {
       kind: "action",
-      actor: p,
+      actor: spectator ? null : p,
       action: this.debugAction(action),
       before,
       requestedRevision: revision,
@@ -154,7 +177,10 @@ export class Rooms {
     try {
       // Readiness only sets this seat's flag, so concurrent ready clicks may
       // share a revision. Starting and playing still require the latest state.
-      const readiness = action.type === "ready" || action.type === "rematch";
+      const readiness =
+        action.type === "ready" ||
+        action.type === "rematch" ||
+        action.type === "watch";
       if (
         !Number.isSafeInteger(revision) ||
         revision < 0 ||
@@ -165,7 +191,7 @@ export class Rooms {
           "server.error.staleState",
           "状态已更新，请重新操作。",
         );
-      if (r.closed)
+      if (r.closed && !["seat", "watch", "transferHost"].includes(action.type))
         throw new GameError(
           "server.error.roomClosed",
           "有玩家已离开，请创建新房间。",
@@ -191,6 +217,81 @@ export class Rooms {
           action.target >= r.seats.length)
       )
         throw new GameError("server.error.choosePlayer", "请选择有效玩家。");
+      if (action.type === "watch") {
+        if (!r.game)
+          throw new GameError("server.error.notPlaying", "当前不在对局中。");
+        if (!spectator)
+          throw new GameError(
+            "server.error.spectatorOnly",
+            "只有观战者可以切换视角。",
+          );
+        if (!Number.isInteger(action.target) || !r.seats[action.target])
+          throw new GameError("server.error.choosePlayer", "请选择有效玩家。");
+        spectator.watching = action.target;
+        this.emit(socket, this.view(r, action.target, spectator));
+        return;
+      }
+      if (action.type === "transferHost") {
+        if (!this.isHost(r, spectator ?? r.seats[p]))
+          throw new GameError(
+            "server.error.transferHostOnly",
+            "只有房主可以转让房主。",
+          );
+        const bySeat = action.target !== undefined;
+        if (bySeat === (action.spectatorId !== undefined))
+          throw new GameError("server.error.choosePlayer", "请选择有效玩家。");
+        const next = bySeat
+          ? r.seats[action.target!]
+          : typeof action.spectatorId === "string"
+            ? r.spectators.find((s) => s.id === action.spectatorId)
+            : undefined;
+        if (!next?.socket)
+          throw new GameError(
+            "server.error.hostMustBeOnline",
+            "请选择在线的房间成员。",
+          );
+        r.hostId = next.id;
+        this.ensureHost(r);
+        this.publish(r, audit);
+        return;
+      }
+      if (action.type === "seat") {
+        if (action.role !== "player" && action.role !== "spectator")
+          throw new GameError("server.error.invalidSeat", "请选择有效席位。");
+        if (r.game && r.game.winner === null)
+          throw new GameError("server.error.roundInProgress", "本局还未结束。");
+        if ((action.role === "spectator") === !!spectator) return;
+        let target = r.seats.findIndex((seat) => !seat);
+        if (target < 0) target = r.seats.length;
+        if (action.role === "player" && target >= MAX_PLAYERS)
+          throw new GameError("server.error.roomFull", "房间已有 8 位玩家。");
+        // Archive the finished round before changing any seat identity.
+        this.record(r, audit, true, undefined, r.revision + 1);
+        this.returnToLobby(r);
+        if (spectator) {
+          const { watching: _watching, ...seat } = spectator;
+          r.spectators = r.spectators.filter((s) => s !== spectator);
+          r.seats[target] = { ...seat, ready: false, rematch: false };
+        } else {
+          const seat = r.seats[p]!;
+          r.seats[p] = null;
+          r.spectators.push({
+            ...seat,
+            ready: false,
+            rematch: false,
+            watching: null,
+          });
+        }
+        this.resetReady(r);
+        this.ensureHost(r);
+        this.publish(r);
+        return;
+      }
+      if (spectator && action.type !== "start")
+        throw new GameError(
+          "server.error.spectatorReadOnly",
+          "观战者不能操作游戏，请在准备界面加入游戏席位。",
+        );
       if (action.type === "ready" || action.type === "rematch") {
         if (r.game && r.game.winner === null)
           throw new GameError("server.error.roundInProgress", "本局还未结束。");
@@ -200,7 +301,7 @@ export class Rooms {
         r.seats[p]!.ready = ready;
         r.seats[p]!.rematch = ready;
       } else if (action.type === "start") {
-        if (r.host !== p)
+        if (!this.isHost(r, spectator ?? r.seats[p]))
           throw new GameError(
             "server.error.hostOnly",
             "只有房主可以开始游戏。",
@@ -213,9 +314,20 @@ export class Rooms {
         // Record the old round before seat compaction changes player indices.
         this.record(r, audit, true, undefined, r.revision + 1);
         if (r.game) r.round++;
-        const host = r.seats[r.host];
+        const watched = new Map(
+          r.spectators.map((s) => [
+            s.id,
+            s.watching === null ? null : r.seats[s.watching]?.id,
+          ]),
+        );
         r.seats = r.seats.filter((seat): seat is Seat => seat !== null);
-        r.host = r.seats.indexOf(host);
+        this.ensureHost(r);
+        for (const s of r.spectators) {
+          const selected = r.seats.findIndex(
+            (seat) => seat?.id === watched.get(s.id),
+          );
+          s.watching = selected >= 0 ? selected : this.defaultPerspective(r);
+        }
         this.resetReady(r);
         r.pausedBy = null;
         this.startRound(r);
@@ -261,7 +373,11 @@ export class Rooms {
   }
   disconnect(socket: string) {
     try {
-      const { r, p } = this.find(socket);
+      const { r, p, spectator } = this.find(socket);
+      if (spectator) {
+        this.removeSpectator(r, spectator);
+        return;
+      }
       const before = this.debugState(r);
       r.seats[p]!.socket = null;
       r.seats[p]!.deadline = this.now() + this.grace;
@@ -275,7 +391,11 @@ export class Rooms {
     } catch {}
   }
   leave(socket: string) {
-    const { r, p } = this.find(socket);
+    const { r, p, spectator } = this.find(socket);
+    if (spectator) {
+      this.removeSpectator(r, spectator);
+      return;
+    }
     this.remove(r, p, `玩家 ${p + 1} 离开了房间。`, "leave");
   }
   private remove(r: Room, p: number, reason: string, kind: "leave" | "expire") {
@@ -287,10 +407,11 @@ export class Rooms {
         params: { player: p + 1 },
       });
     if (r.pausedBy === p || r.game?.winner !== null) r.pausedBy = null;
-    if (r.game) r.closed = r.seats.filter(Boolean).length < MIN_PLAYERS;
+    // A finished room remains reusable while any room member is present.
+    r.closed = false;
     this.resetReady(r);
     this.ensureHost(r);
-    if (r.seats.every((s) => !s)) {
+    if (r.seats.every((s) => !s) && !r.spectators.length) {
       if (before)
         this.record(
           r,
@@ -317,9 +438,15 @@ export class Rooms {
           this.remove(r, p, `玩家 ${p + 1} 断线超过 5 分钟。`, "expire");
       }
   }
-  view(r: Room, p: number): View {
+  view(r: Room, p: number, spectator?: Spectator): View {
+    if (spectator) {
+      if (spectator.watching === null || !r.seats[spectator.watching])
+        spectator.watching = this.defaultPerspective(r);
+      p = r.game ? (spectator.watching ?? -1) : -1;
+    }
     const g = r.game,
       active =
+        p >= 0 &&
         !!g &&
         g.winner === null &&
         r.pausedBy === null &&
@@ -334,6 +461,16 @@ export class Rooms {
       revision: r.revision,
       me: p,
       host: r.host,
+      hostSpectatorId: r.hostSpectatorId,
+      isHost: this.isHost(r, spectator ?? r.seats[p]),
+      spectator: !!spectator,
+      ...(spectator ? { spectatorId: spectator.id } : {}),
+      spectators: r.spectators.map((s) => ({
+        id: s.id,
+        name: s.name,
+        connected: !!s.socket,
+      })),
+      spectating: spectator && g ? spectator.watching : null,
       capacity: MAX_PLAYERS,
       canStart: this.canStart(r),
       direction: g?.direction ?? 1,
@@ -389,7 +526,8 @@ export class Rooms {
   }
   debugSnapshot(socket: string, roundId?: string) {
     const { r } = this.find(socket);
-    const selected = roundId ?? r.game?.roundId;
+    const selected =
+      roundId ?? r.game?.roundId ?? this.debug.summaries(r.id).at(-1)?.roundId;
     if (!selected)
       throw new GameError(
         "server.error.noDebugRound",
@@ -409,10 +547,38 @@ export class Rooms {
         seat.rematch = false;
       }
   }
+  private defaultPerspective(r: Room) {
+    const p = r.seats.findIndex((seat) => !!seat);
+    return p >= 0 ? p : null;
+  }
+  private isHost(r: Room, member: Seat | null | undefined) {
+    return !!member && member.id === r.hostId;
+  }
   private ensureHost(r: Room) {
-    if (r.seats[r.host]?.socket) return;
-    const online = r.seats.findIndex((seat) => !!seat?.socket);
-    r.host = online >= 0 ? online : r.seats.findIndex((seat) => !!seat);
+    const members = [...r.seats.filter((s): s is Seat => !!s), ...r.spectators];
+    if (!members.some((s) => s.id === r.hostId && s.socket))
+      r.hostId = (members.find((s) => !!s.socket) ?? members[0])?.id ?? null;
+    r.host = r.seats.findIndex((seat) => seat?.id === r.hostId);
+    r.hostSpectatorId = r.spectators.find((s) => s.id === r.hostId)?.id ?? null;
+  }
+  private returnToLobby(r: Room) {
+    if (r.game) r.round++;
+    r.game = null;
+    r.pausedBy = null;
+    r.closed = false;
+    r.roundNames = [];
+    r.roundNameMessages = [];
+    for (const spectator of r.spectators) spectator.watching = null;
+  }
+  private removeSpectator(r: Room, spectator: Spectator) {
+    r.spectators = r.spectators.filter((s) => s !== spectator);
+    this.ensureHost(r);
+    if (r.seats.every((seat) => !seat) && !r.spectators.length) {
+      this.rooms.delete(r.id);
+      this.debug.deleteRoom(r.id);
+      return;
+    }
+    this.publish(r, undefined, false);
   }
   private canStart(r: Room) {
     const players = r.seats.filter((seat): seat is Seat => !!seat);
@@ -532,6 +698,14 @@ export class Rooms {
       safe.target = action.target;
     if (action.type === "ready" && typeof action.ready === "boolean")
       safe.ready = action.ready;
+    if (action.type === "seat" && ["player", "spectator"].includes(action.role))
+      safe.role = action.role;
+    if (
+      action.type === "transferHost" &&
+      typeof action.spectatorId === "string" &&
+      action.spectatorId.length <= 32
+    )
+      safe.spectatorId = action.spectatorId;
     return safe;
   }
   private record(
@@ -553,11 +727,17 @@ export class Rooms {
       after,
     });
   }
-  private publish(r: Room, audit?: Audit) {
-    r.revision++;
+  private publish(r: Room, audit?: Audit, advanceRevision = true) {
+    if (advanceRevision) r.revision++;
     if (audit) this.record(r, audit, true);
     r.seats.forEach((s, p) => {
       if (s?.socket) this.emit(s.socket, this.view(r, p));
     });
+    for (const spectator of r.spectators)
+      if (spectator.socket)
+        this.emit(
+          spectator.socket,
+          this.view(r, spectator.watching ?? -1, spectator),
+        );
   }
 }

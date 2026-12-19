@@ -18,20 +18,22 @@ export function actionRevision(
   locks: ActionLocks,
 ): number | null {
   if (locks.busy || locks.recovering) return null;
-  // Pause and resume may interrupt a flight while the screen is still behind.
-  if (kind === "pause" || kind === "resume")
+  // Pause/resume and perspective changes can interrupt an animation.
+  if (kind === "pause" || kind === "resume" || kind === "watch")
     return latest?.revision ?? displayed.revision;
   return locks.presenting ? null : displayed.revision;
 }
 
 type TableView = Pick<
   View,
-  "phase" | "disconnected" | "pausedBy" | "players" | "me"
+  "phase" | "disconnected" | "pausedBy" | "players" | "me" | "spectator"
 >;
 
 function activePlayer(view: TableView) {
   return (
     view.phase === "playing" &&
+    !view.spectator &&
+    !!view.players[view.me] &&
     !view.disconnected &&
     view.pausedBy === null &&
     !view.players[view.me].eliminated

@@ -25,9 +25,10 @@ function setup() {
     },
   };
 }
-test("room starts after both prepare and host starts; late joining rejected; private hands", () => {
+test("room starts after both prepare and host starts; late joining spectates; player hands stay private", () => {
   const { rooms, host, views } = setup();
-  assert.throws(() => rooms.join(host.room, "c", "Carol"));
+  rooms.join(host.room, "c", "Carol");
+  assert.equal(views.get("c")!.spectator, true);
   const a = views.get("a")!,
     b = views.get("b")!;
   assert.equal(a.phase, "playing");
@@ -154,7 +155,7 @@ test("the exact five-minute deadline ends the game and rejects a late reconnect"
   );
   assert.equal(views.get("b")!.phase, "finished");
   assert.equal(views.get("b")!.winner, 1);
-  assert.equal(views.get("b")!.closed, true);
+  assert.equal(views.get("b")!.closed, false);
   assert.match(views.get("b")!.reason, /断线超过 5 分钟/);
 });
 test("connected players do not expire merely for being idle longer than five minutes", () => {
@@ -172,9 +173,8 @@ test("explicit leave ends immediately; last seat leaving deletes room", () => {
   const { rooms, host, views } = setup();
   rooms.leave("a");
   assert.equal(views.get("b")!.phase, "finished");
-  assert.throws(() =>
-    rooms.update("b", views.get("b")!.revision, { type: "rematch" }),
-  );
+  rooms.update("b", views.get("b")!.revision, { type: "rematch" });
+  assert.equal(views.get("b")!.canStart, false);
   rooms.leave("b");
   assert.equal(rooms.rooms.has(host.room), false);
 });

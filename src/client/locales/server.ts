@@ -3,6 +3,12 @@ export const serverCatalog: Record<
   Record<string, string>
 > = {
   "zh-CN": {
+    "server.error.spectatorOnly": "只有观战者可以切换视角。",
+    "server.error.transferHostOnly": "只有房主可以转让房主。",
+    "server.error.hostMustBeOnline": "请选择在线的房间成员。",
+    "server.error.invalidSeat": "请选择有效席位。",
+    "server.error.spectatorReadOnly":
+      "观战者不能操作游戏，请在准备界面加入游戏席位。",
     "server.error.playerCount": "对局人数必须为 {{min}}–{{max}} 人。",
     "server.error.startingPlayer": "无效的起始玩家。",
     "server.error.invalidPlayer": "无效玩家。",
@@ -24,7 +30,7 @@ export const serverCatalog: Record<
     "server.error.reconnectExpired": "重连已超过 5 分钟。",
     "server.error.seatInUse": "这个席位已在另一个页面连接。",
     "server.error.roomStarted": "房间已经开始或结束，不能加入。",
-    "server.error.roomFull": "房间已有 6 位玩家。",
+    "server.error.roomFull": "房间已有 8 位玩家。",
     "server.error.notSeated": "请先加入房间。",
     "server.error.staleState": "状态已更新，请重新操作。",
     "server.error.roomClosed": "有玩家已离开，请创建新房间。",
@@ -86,6 +92,13 @@ export const serverCatalog: Record<
       "所有尚未淘汰的玩家按逆时针方向传递手牌。",
   },
   en: {
+    "server.error.spectatorOnly": "Only spectators can switch perspectives.",
+    "server.error.transferHostOnly":
+      "Only the host can transfer the host role.",
+    "server.error.hostMustBeOnline": "Choose an online room member.",
+    "server.error.invalidSeat": "Choose a valid seat.",
+    "server.error.spectatorReadOnly":
+      "Spectators cannot play. Take a player seat in the lobby to join the game.",
     "server.error.playerCount": "Games require {{min}}–{{max}} players.",
     "server.error.startingPlayer": "Invalid starting player.",
     "server.error.invalidPlayer": "Invalid player.",
@@ -116,7 +129,7 @@ export const serverCatalog: Record<
     "server.error.seatInUse": "This seat is already connected in another tab.",
     "server.error.roomStarted":
       "The room has already started or ended. You cannot join.",
-    "server.error.roomFull": "The room already has six players.",
+    "server.error.roomFull": "The room already has eight players.",
     "server.error.notSeated": "Join a room first.",
     "server.error.staleState": "The state has changed. Please try again.",
     "server.error.roomClosed":
@@ -204,6 +217,13 @@ export const serverCatalog: Record<
       "All remaining players passed their hands counterclockwise.",
   },
   ja: {
+    "server.error.spectatorOnly": "視点を切り替えられるのは観戦者だけです。",
+    "server.error.transferHostOnly": "ホストを譲れるのは現在のホストだけです。",
+    "server.error.hostMustBeOnline":
+      "オンラインのルームメンバーを選んでください。",
+    "server.error.invalidSeat": "有効な席を選んでください。",
+    "server.error.spectatorReadOnly":
+      "観戦者はゲームを操作できません。参加するにはロビーでプレイヤー席に座ってください。",
     "server.error.playerCount": "プレイヤーは{{min}}～{{max}}人必要です。",
     "server.error.startingPlayer": "開始プレイヤーが無効です。",
     "server.error.invalidPlayer": "プレイヤーが無効です。",
@@ -232,7 +252,7 @@ export const serverCatalog: Record<
     "server.error.seatInUse": "この席は別のタブですでに接続されています。",
     "server.error.roomStarted":
       "ルームは開始済み、または終了済みのため参加できません。",
-    "server.error.roomFull": "ルームはすでに6人で満員です。",
+    "server.error.roomFull": "ルームはすでに8人で満員です。",
     "server.error.notSeated": "先にルームに参加してください。",
     "server.error.staleState":
       "状態が更新されました。もう一度操作してください。",

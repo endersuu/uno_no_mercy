@@ -75,7 +75,7 @@ export function createRenderer(
     if (busy || presenting || recovering) {
       app
         .querySelectorAll<HTMLButtonElement>(
-          ".hand button, .hand-actions button:not(#uno), .hand-navigation button, .play-controls button:not(#uno), #rematch, #ready, #start-game, #entry button",
+          ".hand button, .hand-actions button:not(#uno), .hand-navigation button, .play-controls button:not(#uno), #rematch, #ready, #start-game, #switch-seat, #transfer-host, #host-target, #entry button",
         )
         .forEach((el) => (el.disabled = true));
     }
@@ -236,7 +236,7 @@ export function createRenderer(
     on("resume", "click", () => action({ type: "resume" }));
     const toggleReady = () => {
       const { view: state } = read();
-      if (state)
+      if (state && !state.spectator && state.players[state.me])
         void action({
           type: "ready",
           ready: !(
@@ -247,6 +247,28 @@ export function createRenderer(
     on("ready", "click", toggleReady);
     on("rematch", "click", toggleReady);
     on("start-game", "click", () => action({ type: "start" }));
+    on("switch-seat", "click", () => {
+      const { view } = read();
+      if (view)
+        void action({
+          type: "seat",
+          role: view.spectator ? "player" : "spectator",
+        });
+    });
+    on("watch-player", "change", (event) => {
+      void action({
+        type: "watch",
+        target: Number((event.target as HTMLSelectElement).value),
+      });
+    });
+    on("transfer-host", "click", () => {
+      const target =
+        app.querySelector<HTMLSelectElement>("#host-target")?.value;
+      if (target?.startsWith("player:"))
+        void action({ type: "transferHost", target: Number(target.slice(7)) });
+      else if (target?.startsWith("spectator:"))
+        void action({ type: "transferHost", spectatorId: target.slice(10) });
+    });
     on("draw", "click", () => action({ type: "draw" }));
     on("challenge", "click", () => action({ type: "challenge" }));
     on("debug-round", "change", (e) => {
@@ -307,6 +329,11 @@ export function createRenderer(
     document.body.classList.toggle("game-screen", gameScreen);
     const activityOpen =
       !!app.querySelector<HTMLDetailsElement>(".activity")?.open;
+    const membersOpen = !!app.querySelector<HTMLDetailsElement>(
+      "details.room-members",
+    )?.open;
+    const hostTarget =
+      app.querySelector<HTMLSelectElement>("#host-target")?.value;
     const focused = document.activeElement as HTMLElement | null;
     const focusedId = focused?.id;
     const focusedCard = focused?.dataset.card;
@@ -328,6 +355,17 @@ export function createRenderer(
     hand.mount(handScrollTop);
     const activity = app.querySelector<HTMLDetailsElement>(".activity");
     if (activity) activity.open = activityOpen;
+    const members = app.querySelector<HTMLDetailsElement>(
+      "details.room-members",
+    );
+    if (members) members.open = membersOpen;
+    const hostSelect = app.querySelector<HTMLSelectElement>("#host-target");
+    if (
+      hostSelect &&
+      hostTarget &&
+      [...hostSelect.options].some((option) => option.value === hostTarget)
+    )
+      hostSelect.value = hostTarget;
     if (!focus && focusedId)
       document.getElementById(focusedId)?.focus({ preventScroll: true });
     else if (focusedCard)

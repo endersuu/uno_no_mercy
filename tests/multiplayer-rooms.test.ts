@@ -37,36 +37,41 @@ function lobby(count: number) {
   };
 }
 
-test("one ready player cannot start; six ready players wait for their host; seventh is rejected", () => {
+test("one ready player cannot start; eight ready players wait for their host; ninth spectates", () => {
   const one = lobby(1);
   one.prepare();
   assert.equal(one.views.get("p0")!.canStart, false);
   assert.throws(() => one.move(0, { type: "start" }), /至少需要 2/);
-  const six = lobby(6);
-  assert.equal(six.views.get("p0")!.capacity, 6);
-  assert.equal(six.views.get("p0")!.host, 0);
-  assert.throws(() => six.rooms.join(six.host.room, "p6", "Seventh"), /6 位/);
-  six.prepare();
-  assert.equal(six.views.get("p0")!.canStart, true);
-  assert.equal(six.room.game, null);
-  assert.throws(() => six.move(1, { type: "start" }), /只有房主/);
-  six.move(5, { type: "ready", ready: false });
-  assert.equal(six.views.get("p0")!.canStart, false);
-  assert.throws(() => six.move(0, { type: "start" }), /准备/);
-  six.move(5, { type: "ready", ready: true });
-  six.move(0, { type: "start" });
-  assert.equal(six.room.game!.hands.length, 6);
-  assert.equal(six.views.get("p5")!.phase, "playing");
+  const ctx = lobby(8);
+  assert.equal(ctx.views.get("p0")!.capacity, 8);
+  assert.equal(ctx.views.get("p0")!.host, 0);
+  ctx.rooms.join(ctx.host.room, "p8", "Ninth");
+  assert.equal(ctx.views.get("p8")!.spectator, true);
+  assert.equal(
+    ctx.views.get("p0")!.players.filter((p) => p.occupied).length,
+    8,
+  );
+  ctx.prepare();
+  assert.equal(ctx.views.get("p0")!.canStart, true);
+  assert.equal(ctx.room.game, null);
+  assert.throws(() => ctx.move(1, { type: "start" }), /只有房主/);
+  ctx.move(7, { type: "ready", ready: false });
+  assert.equal(ctx.views.get("p0")!.canStart, false);
+  assert.throws(() => ctx.move(0, { type: "start" }), /准备/);
+  ctx.move(7, { type: "ready", ready: true });
+  ctx.move(0, { type: "start" });
+  assert.equal(ctx.room.game!.hands.length, 8);
+  assert.equal(ctx.views.get("p7")!.phase, "playing");
   assert.throws(
-    () => six.move(0, { type: "ready", ready: true }),
+    () => ctx.move(0, { type: "ready", ready: true }),
     /本局还未结束/,
   );
 });
 
-test("six players can prepare from the same revision without rejecting concurrent clicks", () => {
-  const ctx = lobby(6);
+test("eight players can prepare from the same revision without rejecting concurrent clicks", () => {
+  const ctx = lobby(8);
   const sharedRevision = ctx.room.revision;
-  for (let p = 0; p < 6; p++)
+  for (let p = 0; p < 8; p++)
     ctx.rooms.update(`p${p}`, sharedRevision, { type: "ready", ready: true });
   assert.equal(ctx.views.get("p0")!.canStart, true);
   assert.ok(ctx.room.seats.every((seat) => seat?.ready));
@@ -109,7 +114,7 @@ test("future and invalid readiness revisions are rejected without changing readi
     }
 });
 
-for (let count = 2; count <= 6; count++) {
+for (let count = 2; count <= 8; count++) {
   test(`${count} players receive only their own seven cards and public player counts`, () => {
     const ctx = lobby(count);
     ctx.prepare();
@@ -195,10 +200,9 @@ test("leaving during a round eliminates only that seat, clears their pause, and 
     ctx.room.game!.hands.map((hand) => hand.map((card) => card.id)),
     held,
   );
-  assert.throws(
-    () => ctx.rooms.join(ctx.host.room, "replacement", "New player"),
-    /已经开始/,
-  );
+  ctx.rooms.join(ctx.host.room, "replacement", "New player");
+  assert.equal(ctx.views.get("replacement")!.spectator, true);
+  assert.equal(ctx.views.get("replacement")!.players[0].occupied, false);
 });
 
 test("Mercy spectators cannot act or pause and their disconnect does not block live players", () => {

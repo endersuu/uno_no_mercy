@@ -128,7 +128,7 @@ test("server order resolves manual UNO before a concurrent catch without changin
   assert.equal(declaration.after.game.event!.declaredUno, true);
   assert.equal(
     record.server.rulesVersion,
-    "no-mercy-multiplayer-manual-uno-v4",
+    "no-mercy-eight-player-spectator-v5",
   );
 });
 

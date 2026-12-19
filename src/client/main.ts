@@ -67,7 +67,10 @@ const { render, toast, syncControls, syncDebugControls, updateSoundButton } =
 const transport = createTransport(collectAnalytics(), {
   connect: () => session.connect(),
   disconnect: () => session.disconnect(),
-  state: (view) => controller.receive(view),
+  state: (view) => {
+    session.observe(view);
+    controller.receive(view);
+  },
 });
 const commands = createCommands(transport, {
   syncControls,
