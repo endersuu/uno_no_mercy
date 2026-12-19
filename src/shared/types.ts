@@ -1,7 +1,7 @@
 export const COLORS = ["red", "yellow", "green", "blue"] as const;
 export const RECONNECT_GRACE_MS = 5 * 60_000;
 export const MIN_PLAYERS = 2;
-export const MAX_PLAYERS = 6;
+export const MAX_PLAYERS = 8;
 export interface LocalizedMessage {
   key: string;
   params?: Record<string, string | number>;
@@ -43,7 +43,10 @@ export type RoomAction =
   | { type: "resume" }
   | { type: "rematch" }
   | { type: "start" }
-  | { type: "ready"; ready: boolean };
+  | { type: "ready"; ready: boolean }
+  | { type: "transferHost"; target?: number; spectatorId?: string }
+  | { type: "seat"; role: "player" | "spectator" }
+  | { type: "watch"; target: number };
 
 export interface DebugRoundSummary {
   roundId: string;
@@ -95,6 +98,8 @@ export interface DebugAction {
   uno?: boolean;
   target?: number;
   ready?: boolean;
+  role?: "player" | "spectator";
+  spectatorId?: string;
 }
 export interface DebugEntry {
   sequence: number;
@@ -179,6 +184,14 @@ export interface View {
   revision: number;
   me: number;
   host?: number;
+  /** The host may be a spectator; their public id is never a session token. */
+  hostSpectatorId?: string | null;
+  isHost?: boolean;
+  spectator?: boolean;
+  spectatorId?: string;
+  spectators?: { id: string; name: string; connected: boolean }[];
+  /** Player whose hand/table perspective is being watched. */
+  spectating?: number | null;
   capacity?: number;
   canStart?: boolean;
   catchTargets?: number[];

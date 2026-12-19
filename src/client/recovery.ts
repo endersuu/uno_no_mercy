@@ -1,4 +1,4 @@
-import { RECONNECT_GRACE_MS, type Reply } from "../shared/types";
+import { RECONNECT_GRACE_MS, type Reply, type View } from "../shared/types";
 import type { SessionCommand } from "./commands";
 
 interface RecoveryOptions {
@@ -28,6 +28,7 @@ interface Attempt {
 }
 
 const tokenKey = (room: string) => `uno-token-${room}`;
+const roleKey = (room: string) => `uno-role-${room}`;
 
 export function createRecovery(env: RecoveryOptions) {
   const { commands } = env;
@@ -37,6 +38,8 @@ export function createRecovery(env: RecoveryOptions) {
   let restoringSeat = false;
   let recovery: Attempt | null = null;
   let stoppedRoom: string | null = null;
+  let observerDisconnect = 0;
+  let spectatorRoom: string | null = null;
 
   function cancel() {
     recovery?.cancelTimer?.();
@@ -88,6 +91,7 @@ export function createRecovery(env: RecoveryOptions) {
       }
     } else cancel();
     const attempt = recovery;
+    const generation = observerDisconnect;
     joining = true;
     // The server can deliver the restored state before the join ACK.
     restoringSeat = !!token;
@@ -98,6 +102,7 @@ export function createRecovery(env: RecoveryOptions) {
           : { type: "create", name },
         !!attempt,
       );
+      if (generation !== observerDisconnect) return;
       if (attempt && recovery !== attempt) return;
       if (reply.ok) {
         if (reply.room && reply.token) {
@@ -128,6 +133,13 @@ export function createRecovery(env: RecoveryOptions) {
     online = true;
     env.render();
     const room = env.roomFromUrl();
+    if (
+      room &&
+      (spectatorRoom === room || env.get(roleKey(room)) === "spectator")
+    ) {
+      stopSpectating(room);
+      return;
+    }
     if (room && room !== stoppedRoom && env.get(tokenKey(room)))
       void joinOrCreate(env.get("uno-name") ?? "", room);
   }
@@ -135,7 +147,25 @@ export function createRecovery(env: RecoveryOptions) {
   function disconnect() {
     online = false;
     resync = true;
+    const room = env.roomFromUrl();
+    if (
+      room &&
+      (spectatorRoom === room || env.get(roleKey(room)) === "spectator")
+    ) {
+      stopSpectating(room);
+      return;
+    }
     env.disconnected();
+  }
+
+  function stopSpectating(room: string) {
+    observerDisconnect++;
+    stoppedRoom = room;
+    spectatorRoom = null;
+    cancel();
+    env.remove(tokenKey(room));
+    env.remove(roleKey(room));
+    env.clearView();
   }
 
   function consumeSync() {
@@ -157,7 +187,10 @@ export function createRecovery(env: RecoveryOptions) {
     cancel();
     const reply = await commands.send({ type: "leave" });
     if (!reply.ok) return false;
-    if (room) env.remove(tokenKey(room));
+    if (room) {
+      env.remove(tokenKey(room));
+      env.remove(roleKey(room));
+    }
     env.replaceRoom(null);
     env.clearView();
     return true;
@@ -167,6 +200,10 @@ export function createRecovery(env: RecoveryOptions) {
     connect,
     disconnect,
     consumeSync,
+    observe(view: Pick<View, "room" | "spectator">) {
+      spectatorRoom = view.spectator ? view.room : null;
+      env.set(roleKey(view.room), view.spectator ? "spectator" : "player");
+    },
     enter(name: string, room = env.roomFromUrl()) {
       if (commands.busy || joining) return;
       env.set("uno-name", name);

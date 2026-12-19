@@ -129,3 +129,37 @@ test("an in-flight UNO blocks newer revisions until a silent stale rejection and
     declaration(next.revision),
   ]);
 });
+
+test("spectators cannot declare UNO or play its local sound from a watched eligible hand", async () => {
+  const room = match(2, 1);
+  room.game.vulnerable[0] = true;
+  const { uno, sent, presses } = setup({
+    ...room.view(),
+    spectator: true,
+    spectating: 0,
+  });
+  assert.equal(uno.needed, false);
+  uno.press();
+  await flush();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(presses, []);
+});
+
+for (const change of ["perspective", "role"] as const)
+  test(`a ${change} change cancels a queued UNO press before a late play ACK`, async () => {
+    const { uno, push, sent, finish, played } = pressBeforePlayState();
+    push({
+      ...played,
+      spectator: change === "role",
+      me: change === "perspective" ? 1 : played.me,
+    });
+    push(played);
+    assert.equal(uno.needed, true);
+    finish(true);
+    await flush();
+    assert.deepEqual(
+      sent,
+      [],
+      "returning to the original view cannot revive its old press",
+    );
+  });

@@ -52,9 +52,9 @@ export class DebugRecords {
       initialDeck,
       initialDeckTop: "last",
       server: {
-        appVersion: process.env.npm_package_version ?? "0.11.2",
+        appVersion: process.env.npm_package_version ?? "0.12.0",
         commit: process.env.RENDER_GIT_COMMIT ?? null,
-        rulesVersion: "no-mercy-multiplayer-manual-uno-v4",
+        rulesVersion: "no-mercy-eight-player-spectator-v5",
       },
     };
     const first: DebugEntry = {

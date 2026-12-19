@@ -249,7 +249,7 @@ test("only seated participants can export their room and last departure removes 
   rooms.leave("socket-bob");
   const end = rooms.debugSnapshot("socket-alice");
   assert.equal(end.entries.at(-1)!.kind, "leave");
-  assert.equal(end.current.closed, true);
+  assert.equal(end.current.closed, false);
   assert.equal(end.current.game.winner, 0);
   rooms.leave("socket-alice");
   assert.equal(rooms.rooms.has(host.room), false);

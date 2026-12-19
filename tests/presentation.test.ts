@@ -203,3 +203,38 @@ for (const reason of ["resize", "pause", "disconnect", "hidden"] as const)
     p.resize();
     assert.equal(log.at(-1), "hand");
   });
+
+for (const change of ["perspective", "role"] as const)
+  test(`a spectator ${change} change immediately aborts old motions even at the same revision`, async () => {
+    const { p, push, runs, log } = setup();
+    const initial = { spectator: true, spectating: 0 };
+    push(view(0, initial), true);
+    push(view(1, initial));
+    push(view(2, initial));
+    assert.equal(p.presenting, true);
+    const switched = view(2, {
+      spectator: change === "perspective",
+      me: change === "perspective" ? 1 : 0,
+      spectating: change === "perspective" ? 1 : null,
+      hand: [
+        { id: "new-perspective", kind: "number", color: "blue", value: 4 },
+      ],
+    });
+    push(switched);
+    assert.equal(runs[0].signal.aborted, true);
+    assert.equal(p.displayed, switched);
+    assert.equal(p.presenting, false);
+    assert.deepEqual([...p.freshCards], []);
+    assert.ok(log.includes("cancel sound"));
+    const before = [...log];
+    runs[0].cue?.();
+    runs[0].resolve();
+    await flush();
+    assert.deepEqual(
+      log,
+      before,
+      "the abandoned perspective cannot replay sounds or render",
+    );
+    assert.equal(runs.length, 1, "old queued views are discarded");
+    assert.equal(p.displayed, switched);
+  });

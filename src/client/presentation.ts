@@ -166,6 +166,8 @@ export function createPresentation({
         displayed.phase === "waiting");
     if (
       ((resync || !displayed || v.room !== displayed.room) && !freshOpening) ||
+      (!!displayed &&
+        (v.me !== displayed.me || v.spectator !== displayed.spectator)) ||
       v.phase === "waiting" ||
       v.pausedBy !== null ||
       v.disconnected ||

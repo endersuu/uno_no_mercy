@@ -60,6 +60,9 @@ export function createCommands(transport: Transport, ui: Callbacks) {
       if (pending?.type !== "action") return null;
       const action = pending.action;
       switch (action.type) {
+        case "transferHost":
+        case "seat":
+        case "watch":
         case "ready":
         case "rematch":
         case "start":

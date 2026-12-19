@@ -188,7 +188,7 @@ export function nextActivePlayer(g: Game, from: number, steps = 1): number {
   }
   return p;
 }
-/** Keep eliminated hands in the snapshot so all 168 cards remain accounted for. */
+/** Keep eliminated hands until the draw pile needs their cards to continue. */
 export function eliminatePlayer(
   g: Game,
   p: number,
@@ -284,6 +284,17 @@ function take(g: Game, p: number): Card | undefined {
     const top = g.discard.pop()!;
     g.deck = shuffle(g.discard);
     g.discard = [top];
+    // With eight players, eliminated hands can otherwise strand 150 of the
+    // 168 cards. Reclaim them only after ordinary discard recycling runs out,
+    // keeping the current top card and every surviving hand untouched.
+    if (!g.deck.length) {
+      const reclaimed = g.hands.flatMap((hand, seat) => {
+        if (!g.eliminated[seat]) return [];
+        g.hands[seat] = [];
+        return hand;
+      });
+      g.deck = shuffle(reclaimed);
+    }
   }
   const c = g.deck.pop();
   if (!c) return;

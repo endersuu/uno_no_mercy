@@ -86,19 +86,19 @@ test("every explicit server translation key and placeholder is available in Chin
 
 test("business errors send stable keys with legacy text and unknown errors cannot leak internal details", () => {
   assert.throws(
-    () => newGame(0, undefined, 7),
+    () => newGame(0, undefined, 9),
     (error: unknown) => {
       assert.ok(error instanceof GameError);
       const reply = failureReply(error);
       assert.deepEqual(reply.message, {
         key: "server.error.playerCount",
-        params: { min: 2, max: 6 },
+        params: { min: 2, max: 8 },
       });
-      assert.match(reply.error, /2–6/);
-      assert.equal(render(reply.message!, "en"), "Games require 2–6 players.");
+      assert.match(reply.error, /2–8/);
+      assert.equal(render(reply.message!, "en"), "Games require 2–8 players.");
       assert.equal(
         render(reply.message!, "ja"),
-        "プレイヤーは2～6人必要です。",
+        "プレイヤーは2～8人必要です。",
       );
       return true;
     },

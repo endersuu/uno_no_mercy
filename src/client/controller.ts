@@ -77,6 +77,11 @@ export function createController({
   async function action(a: selectors.OrdinaryAction) {
     const { displayed } = presentation;
     if (!displayed) return false;
+    if (
+      displayed.spectator &&
+      !["watch", "seat", "transferHost", "start"].includes(a.type)
+    )
+      return false;
     const revision = selectors.actionRevision(
       a.type,
       displayed,

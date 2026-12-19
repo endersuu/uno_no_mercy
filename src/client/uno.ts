@@ -86,7 +86,9 @@ export function createUno({
       view.pausedBy !== null ||
       view.disconnected ||
       view.room !== pendingPlay.room ||
-      view.roundId !== pendingPlay.roundId
+      view.roundId !== pendingPlay.roundId ||
+      view.me !== pendingPlay.actor ||
+      view.spectator
     )
       cancel();
   }
@@ -97,6 +99,8 @@ export function createUno({
     if (
       v.room !== play.room ||
       v.roundId !== play.roundId ||
+      v.me !== play.actor ||
+      v.spectator ||
       v.phase !== "playing" ||
       v.pausedBy !== null ||
       v.disconnected ||
@@ -164,6 +168,7 @@ export function createUno({
             "server.error.eliminated",
             "server.error.paused",
             "server.error.spectator",
+            "server.error.spectatorReadOnly",
             "server.error.roomClosed",
             "server.error.notSeated",
           ].includes(reply.message?.key ?? "");
@@ -184,8 +189,9 @@ export function createUno({
   }
 
   function press() {
-    onPress();
     const v = current();
+    if (v?.spectator) return;
+    onPress();
     if (!v) return;
     if (eligible(v)) {
       declare(v);

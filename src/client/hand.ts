@@ -34,10 +34,11 @@ export function createHand(
   function mount(handScrollTop: number) {
     const { view: state } = read();
     if (!state || state.phase === "waiting") return;
-    const sameHand = handRound === state.roundId;
-    if (handRound !== state.roundId) {
+    const handIdentity = `${state.roundId}:${state.me}:${!!state.spectator}`;
+    const sameHand = handRound === handIdentity;
+    if (!sameHand) {
       handPage = 0;
-      handRound = state.roundId;
+      handRound = handIdentity;
     }
     renderHand();
     app
