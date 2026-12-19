@@ -52,7 +52,7 @@ export class DebugRecords {
       initialDeck,
       initialDeckTop: "last",
       server: {
-        appVersion: process.env.npm_package_version ?? "0.12.0",
+        appVersion: process.env.npm_package_version ?? "0.12.1",
         commit: process.env.RENDER_GIT_COMMIT ?? null,
         rulesVersion: "no-mercy-eight-player-spectator-v5",
       },

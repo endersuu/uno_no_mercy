@@ -41,6 +41,7 @@ function spectatorView(seat = 0): View {
     phase: "playing",
     hand: hands[seat],
     top: { id: "top", kind: "number", color: "red", value: 4 },
+    drawPileCount: 0,
     color: "red",
     turn: seat,
     playable: hands[seat].map((card) => card.id),

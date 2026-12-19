@@ -27,6 +27,7 @@ function view(revision: number, changes: Partial<View> = {}): View {
     })),
     hand,
     top: null,
+    drawPileCount: 80,
     color: "blue",
     playable: [],
     penalty: 0,
